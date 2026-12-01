@@ -77,6 +77,8 @@ Schedule::command('backups:check')->hourlyAt(17)->withoutOverlapping(10);
 // HQ Mail (docs/MAIL.md): send what is due, tidy up (mail:sync is at the top of this file)
 Schedule::command('mail:send-due')->everyMinute()->withoutOverlapping(5);
 Schedule::command('mail:prune')->dailyAt('03:40');
+// Demo links (docs/DEMO_LINKS.md): visits (time, IP address, device) are kept 90 days
+Schedule::command('demos:prune')->dailyAt('03:45');
 
 Schedule::call(fn () => \App\Support\Ai\Ai::expireStuck())->name('ai:expire-stuck')->everyTenMinutes()->withoutOverlapping(5);
 

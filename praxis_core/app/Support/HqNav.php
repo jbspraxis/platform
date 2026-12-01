@@ -91,6 +91,8 @@ final class HqNav
                         $page('Free audits', 'hq.crm.consult'),
                         $page('Proposals', 'hq.crm.proposal'),
                     ] : []),
+                    // docs/DEMO_LINKS.md: personal links to concepts on demo.jbspraxis.com (the visit log holds IP addresses)
+                    $can('crm.create') ? $page('Demo links', 'hq.crm.demo-links') : null,
                 ])));
         }
 

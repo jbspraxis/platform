@@ -39,6 +39,8 @@ return Application::configure(basePath: dirname(__DIR__))
             'client.active' => \App\Http\Middleware\ClientActive::class,
             // Site API: HMAC signature, nonce and rate limits (site.signed:read|write|chat)
             'site.signed' => \App\Http\Middleware\VerifySiteSignature::class,
+            // The demo gate's API (docs/DEMO_LINKS.md): the shared DEMO_GATE_KEY, compared in constant time
+            'demo.gate' => \App\Http\Middleware\VerifyDemoGateKey::class,
         ]);
 
         // Site API: inputs reach the shared services exactly as sent (as Livewire's do), and the
