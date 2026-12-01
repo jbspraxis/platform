@@ -99,9 +99,25 @@ jobs:
       - name: Releases against a throwaway server home (stubs for php, composer, curl, uapi)
         run: bash deploy/server/tests/deploy-test.sh
 
+  demo-gate:
+    name: Demo gate tests (demo-gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: curl
+          coverage: none
+      - name: Syntax
+        run: for f in demo-gate/public/index.php demo-gate/src/*.php demo-gate/config.example.php demo-gate/tests/*.php; do php -l "$f"; done
+      - name: Gate checks (fake HQ, throwaway site)
+        run: php demo-gate/tests/gate-test.php
+
   release:
     name: Release to production
-    needs: [hq, site, deployer]
+    needs: [hq, site, deployer, demo-gate]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15

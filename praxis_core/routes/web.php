@@ -20,6 +20,17 @@ $notOwnRoute = '^(?!livewire-|storage/|up$).*';
 $legacy = fn (Request $request) => Hosts::legacyRedirect($request);
 
 // =========================================================
+// The demo gate's API on HQ (docs/DEMO_LINKS.md): server to server from demo.jbspraxis.com, before HQ's
+// catch-all below. Stateless: no session, cookies or CSRF (the 'web' group is taken off); the shared
+// DEMO_GATE_KEY is the proof and the demo-gate limit (AppServiceProvider) keeps it calm. Unnamed on purpose.
+// =========================================================
+Route::domain(Hosts::hq())->prefix('api/demo-gate')->withoutMiddleware('web')
+    ->middleware(['throttle:demo-gate', 'demo.gate'])->group(function () {
+        Route::post('/open', [\App\Http\Controllers\DemoGateController::class, 'open']);
+        Route::post('/check', [\App\Http\Controllers\DemoGateController::class, 'check']);
+    });
+
+// =========================================================
 // HQ (hq.jbspraxis.com): staff and the task force
 // =========================================================
 Route::domain(Hosts::hq())->group(function () use ($notOwnRoute, $legacy) {
@@ -132,6 +143,9 @@ Route::domain(Hosts::hq())->group(function () use ($notOwnRoute, $legacy) {
                 Route::get('/consultation', \App\Livewire\Hq\Intelligence\LiveConsultation::class)->name('hq.crm.consult');
                 Route::get('/proposal-builder/{id?}', \App\Livewire\Hq\Intelligence\ProposalBuilder::class)->name('hq.crm.proposal');
             });
+            // Demo links (docs/DEMO_LINKS.md): personal links to concepts on demo.jbspraxis.com, their opens and visits.
+            // crm.create: the people who make links for prospects (Sales, Partner, Owner); the visit log holds IP addresses
+            Route::get('/demo-links', \App\Livewire\Hq\Demos\DemoLinks::class)->middleware('can:crm.create')->name('hq.crm.demo-links');
             // Broadcasts moved to Campaigns (docs/CAMPAIGNS.md); old links and bells still arrive here
             Route::redirect('/broadcast-ledger', '/campaigns/broadcasts')->name('hq.crm.broadcast');
         });

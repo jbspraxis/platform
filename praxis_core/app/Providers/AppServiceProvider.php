@@ -56,6 +56,13 @@ class AppServiceProvider extends ServiceProvider
         // permission in config/access.php, so it is not on Roles and permissions and no role's "*" can reach it.
         \Illuminate\Support\Facades\Gate::define('key-vault', fn ($user) => \App\Support\KeyVault\KeyVault::allows($user));
 
+        // The demo gate's API (docs/DEMO_LINKS.md): the gate is one server, so the first limit is the whole gate's;
+        // the second keeps one token from being hammered through it
+        \Illuminate\Support\Facades\RateLimiter::for('demo-gate', fn (\Illuminate\Http\Request $request) => [
+            \Illuminate\Cache\RateLimiting\Limit::perMinute(300)->by('demo-gate:' . $request->ip()),
+            \Illuminate\Cache\RateLimiting\Limit::perMinute(30)->by('demo-gate-token:' . sha1((string) $request->input('token'))),
+        ]);
+
         // What an AI run is about (ai_runs.subject_type): short names, not class names (docs/OPPORTUNITIES.md 8.3)
         \Illuminate\Database\Eloquent\Relations\Relation::morphMap([
             'opportunity' => \App\Models\Opportunity::class,
