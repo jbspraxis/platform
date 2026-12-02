@@ -72,6 +72,17 @@ class DemoLinksTest extends TestCase
         $this->assertTrue($demo->is_active);
     }
 
+    public function test_the_heritage_junior_church_demo_is_there_and_its_links_only_open_it(): void
+    {
+        $heritage = Demo::query()->where('slug', 'heritage')->firstOrFail();
+        $this->assertSame('Heritage Junior Church concept', $heritage->title);
+        $this->assertTrue($heritage->is_active);
+
+        $link = DemoLinks::create($heritage, ['recipient_name' => 'Sola Oyedipe'], $this->staff('owner', ['owner']));
+        $this->gate('check', ['slug' => 'heritage', 'token' => $link->token])->assertOk()->assertJson(['ok' => true, 'link_id' => $link->id]);
+        $this->gate('check', ['slug' => 'btg', 'token' => $link->token])->assertOk()->assertJson(['ok' => false]);
+    }
+
     // ------------------------------------------------------------------ only the gate may ask
 
     public function test_the_gate_api_needs_the_shared_key(): void
@@ -333,6 +344,7 @@ class DemoLinksTest extends TestCase
             ->assertSee('Demo links')->assertSee('Beyond The Greens concept');
 
         $screen = Livewire::actingAs($sales)->test(DemoLinksScreen::class)
+            ->call('selectDemo', $this->btg()->id)
             ->call('make')
             ->assertSet('expiresOn', DemoLinks::defaultExpiryDate())
             ->set('name', 'Deji Adeyemi')
