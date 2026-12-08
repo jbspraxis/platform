@@ -83,6 +83,18 @@ class DemoLinksTest extends TestCase
         $this->gate('check', ['slug' => 'btg', 'token' => $link->token])->assertOk()->assertJson(['ok' => false]);
     }
 
+    public function test_the_nbet_ledger_demo_is_there_and_its_links_only_open_it(): void
+    {
+        $nbet = Demo::query()->where('slug', 'nbet')->firstOrFail();
+        $this->assertSame('The NBET Ledger prototype', $nbet->title);
+        $this->assertTrue($nbet->is_active);
+
+        $link = DemoLinks::create($nbet, ['recipient_name' => 'Test Reviewer'], $this->staff('owner', ['owner']));
+        $this->gate('check', ['slug' => 'nbet', 'token' => $link->token])->assertOk()->assertJson(['ok' => true, 'link_id' => $link->id]);
+        $this->gate('check', ['slug' => 'heritage', 'token' => $link->token])->assertOk()->assertJson(['ok' => false]);
+        $this->gate('check', ['slug' => 'nbet', 'token' => str_repeat('z', 32)])->assertOk()->assertExactJson(['ok' => false, 'reason' => 'unknown']);
+    }
+
     // ------------------------------------------------------------------ only the gate may ask
 
     public function test_the_gate_api_needs_the_shared_key(): void
