@@ -50,9 +50,11 @@ opened since. The counts stay: they name nobody.
 
 A new demo is a row in `demos` (slug, title, optional lead) plus its files in `~/demo-gate/sites/{slug}/`.
 
-Demos so far: `btg` (Beyond The Greens, 1 Dec 2026) and `heritage` (Heritage Junior Church, for the Junior Church of
-RCCG Blessed Heritage Parish, 2 Dec 2026, migration `2026_12_02_180000_add_heritage_junior_church_demo`). The screen
-opens on the oldest demo; pick another with its button.
+Demos so far: `btg` (Beyond The Greens, 1 Dec 2026), `heritage` (Heritage Junior Church, for the Junior Church of
+RCCG Blessed Heritage Parish, 2 Dec 2026, migration `2026_12_02_180000_add_heritage_junior_church_demo`) and `nbet`
+(the NBET Ledger prototype with Xelux Consulting, sample data with fictional names, 8 Dec 2026, migration
+`2026_12_08_120000_add_nbet_ledger_demo`, tied to the Xelux Consulting lead). The screen opens on the oldest demo; pick
+another with its button.
 
 ## 4. The gate API
 
