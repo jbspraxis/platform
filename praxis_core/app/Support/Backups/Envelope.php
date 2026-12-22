@@ -90,7 +90,8 @@ final class Envelope
         $sha = hash_init('sha256');
         $bytes = $plainBytes = 0;
         $write = function (string $data) use ($out, $md5, $pace, &$bytes) {
-            if (fwrite($out, $data) !== strlen($data)) {
+            // @: PHP's own notice would replace this message, which says what to do
+            if (@fwrite($out, $data) !== strlen($data)) {
                 throw new BackupFailed('encrypt', 'The encrypted file could not be written to the server’s disk (is the disk quota full?).');
             }
             hash_update($md5, $data);

@@ -2,7 +2,10 @@
 
 namespace Tests\Feature\Backups;
 
+use App\Support\Backups\Archiver;
+use App\Support\Backups\BackupFailed;
 use App\Support\Backups\Envelope;
+use App\Support\Backups\Status;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Sleep;
@@ -147,6 +150,49 @@ class FilesBackupDiskTest extends TestCase
         $this->assertSame($md5, md5((string) $this->drive->bytes(self::LPC)));
     }
 
+    public function test_a_disk_that_fills_up_half_way_stops_the_backup_and_says_so(): void
+    {
+        file_put_contents($this->home . '/public_html/bureau.lpc.cm/uploads/photo.jpg', random_bytes(4 << 20));
+        stream_wrapper_register('smalldisk', SmallDisk::class);
+        try {
+            // Linux has a disk that is always full, for the real error
+            foreach (array_filter(['smalldisk://backup.enc', file_exists('/dev/full') ? '/dev/full' : null]) as $disk) {
+                $tar = Archiver::stream(['public_html/bureau.lpc.cm/uploads'], []);
+                try {
+                    Envelope::seal($tar, $disk, self::testKey()[1], ['site' => 'lpc', 'kind' => 'files', 'name' => 'x.tar.gz', 'date' => '2026-12-27']);
+                    $this->fail('A file that could not be written whole must fail');
+                } catch (BackupFailed $e) {
+                    $this->assertSame('encrypt', $e->stage);
+                    $this->assertStringContainsString('disk quota full', $e->getMessage());
+                }
+            }
+        } finally {
+            stream_wrapper_unregister('smalldisk');
+        }
+    }
+
+    public function test_a_run_that_was_killed_half_way_is_never_sent_and_the_next_run_clears_it(): void
+    {
+        // What a killed process leaves: a cut file in tmp/ and a row that still says it is running
+        $this->artisan('backups:files --site=lpc --no-upload')->assertSuccessful();
+        $name = 'lpc_files_2026-12-27.tar.gz.enc';
+        rename("{$this->home}/backups/lpc/{$name}", "{$this->home}/backups/tmp/{$name}");
+        file_put_contents("{$this->home}/backups/tmp/{$name}", substr((string) file_get_contents("{$this->home}/backups/tmp/{$name}"), 0, -200));
+        DB::table('server_backups')->update(['status' => 'running', 'stage' => null, 'finished_at' => null, 'size_bytes' => null, 'md5' => null, 'plain_bytes' => null, 'plain_sha256' => null]);
+
+        $this->travel(7)->hours();
+        $this->artisan('backups:check')->assertSuccessful();
+
+        $this->assertNull($this->drive->bytes(self::LPC));
+        $this->assertSame('running', $this->row()->status, 'never turned into a good one');
+        $this->assertSame('bad', collect(Status::sites())->firstWhere('site', 'lpc')['state'], 'and after 6 hours it counts as failed');
+
+        $this->artisan('backups:files --site=lpc')->assertSuccessful();
+        $this->assertSame([], $this->serverFiles('tmp'));
+        $this->assertSame('ok', $this->row()->status);
+        $this->assertSame($this->row()->md5, md5((string) $this->drive->bytes(self::LPC)));
+    }
+
     /** All the seconds slept so far (Sleep is faked) */
     private function slept(): float
     {
@@ -159,4 +205,27 @@ class FilesBackupDiskTest extends TestCase
 
         return $seconds;
     }
+}
+
+/** A disk with room for 1 MB: beyond it, writes come back short */
+class SmallDisk
+{
+    public $context;
+
+    private int $room = 1 << 20;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool
+    {
+        return true;
+    }
+
+    public function stream_write(string $data): int
+    {
+        $written = min(strlen($data), $this->room);
+        $this->room -= $written;
+
+        return $written;
+    }
+
+    public function stream_close(): void {}
 }
