@@ -58,7 +58,7 @@ final class Archiver
         }
 
         // GNU tar's 1 means a file changed while it was read: the archive is complete, that file may be mid-change.
-        // Anything else is an archive cut short, -1 (tar was killed) too.
+        // Anything else is an archive cut short: 2, 9 when tar was killed, -1 when PHP couldn't tell how it ended.
         if ($code !== 0 && $code !== 1) {
             throw new BackupFailed('archive', "tar stopped with code {$code}: " . (Programs::lastLine($stderr) ?: 'no message'));
         }
