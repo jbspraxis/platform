@@ -34,7 +34,7 @@ class BackupsDecrypt extends Command
 
             return self::FAILURE;
         }
-        $this->info("Opened {$out}: {$header['site']} {$header['kind']} of {$header['date']}, " . number_format((int) $header['size']) . ' bytes, checksum verified.');
+        $this->info("Opened {$out}: {$header['site']} {$header['kind']} of {$header['date']}, " . number_format((int) filesize($out)) . ' bytes, checked.');
 
         return self::SUCCESS;
     }

@@ -21,7 +21,8 @@ use Throwable;
  * is still on the server, so nothing is dumped again, and its row turns good once Drive has it.
  *
  * Plain dumps exist only in ~/backups/tmp (700) while a file is being made, and are removed straight after; a run
- * starts by removing any left by a run that died. Runs never overlap (a lock file); the second one waits.
+ * starts by removing any left by a run that died. The files archives are encrypted as they are made, never plain on the
+ * disk, and at a pace that leaves the sites most of it (Pace). Runs never overlap (a lock file); the second one waits.
  */
 class Backups
 {
@@ -278,20 +279,26 @@ class Backups
     private function backupFiles(string $site, array $config, string $name, string $date, ?string $key, string|false|null $driveError): array
     {
         $row = $this->start('files', $site, 'files', $name, $date);
-        $plain = $this->dir('tmp') . '/' . substr($name, 0, -4);
+        // In tmp/ until it is whole, so a run that stops half-way never leaves a cut file in the site's folder
+        $part = $this->dir('tmp') . '/' . $name;
         $stage = 'archive';
         try {
-            $archive = Archiver::tar($config['files'], [...(array) config('backups.exclude'), ...$config['exclude']], $plain);
-            $row = $this->save($row, ['plain_bytes' => $archive['bytes'], 'plain_sha256' => $archive['sha256']]);
+            $missing = Archiver::missing($config['files']);
+            $pace = Pace::for('files');
+            $archive = Archiver::stream($config['files'], [...(array) config('backups.exclude'), ...$config['exclude']], $pace);
+            $made = Envelope::seal($archive, $part, self::needKey($key),
+                ['site' => $site, 'kind' => 'files', 'folders' => $config['files'], 'date' => $date, 'name' => substr($name, 0, -4)], $pace);
             $stage = 'encrypt';
-            $row = $this->encryptAndUpload($row, $plain, $key, $driveError, 'files', ['site' => $site, 'kind' => 'files', 'folders' => $config['files'], 'date' => $date], $stage);
+            rename($part, $this->localFile($row));
+            $row = $this->save($row, ['plain_bytes' => $made['plain_bytes'], 'plain_sha256' => $made['plain_sha256']]);
+            $row = $this->kept($row, $made, $driveError, 'files', $stage);
 
-            return $this->save($row, $this->outcome($row, $archive['missing'], $archive['warning']) + ['finished_at' => now()]);
+            return $this->save($row, $this->outcome($row, $missing, $archive->getReturn()) + ['finished_at' => now()]);
         } catch (Throwable $e) {
             return $this->fail($row, $e, $stage);
         } finally {
-            if (is_file($plain)) {
-                unlink($plain);
+            if (is_file($part)) {
+                unlink($part);
             }
         }
     }
@@ -317,13 +324,25 @@ class Backups
     /** Encrypts into the site's folder on the server, removes the plain file, uploads and checks it */
     private function encryptAndUpload(array $row, string $plain, ?string $key, string|false|null $driveError, string $folder, array $meta, string &$stage): array
     {
-        if ($key === null) {
-            throw new BackupFailed('key', 'There is no backup key on the server yet, so nothing could be encrypted or uploaded. The owner makes one on the PC (docs/BACKUPS.md, section 3).');
-        }
-        $local = $this->dir($row['site']) . '/' . $row['file_name'];
-        $enc = Envelope::encrypt($plain, $local, $key, $meta + ['name' => basename($plain)]);
+        $enc = Envelope::encrypt($plain, $this->localFile($row), self::needKey($key), $meta + ['name' => basename($plain)]);
         unlink($plain);
-        @chmod($local, 0600);
+
+        return $this->kept($row, $enc, $driveError, $folder, $stage);
+    }
+
+    private static function needKey(?string $key): string
+    {
+        return $key ?? throw new BackupFailed('key', 'There is no backup key on the server yet, so nothing could be encrypted or uploaded. The owner makes one on the PC (docs/BACKUPS.md, section 3).');
+    }
+
+    /**
+     * The encrypted file is in the site's folder on the server: noted, then uploaded and checked
+     *
+     * @param  array{bytes: int, md5: string}  $enc
+     */
+    private function kept(array $row, array $enc, string|false|null $driveError, string $folder, string &$stage): array
+    {
+        @chmod($this->localFile($row), 0600);
         $row = $this->save($row, ['size_bytes' => $enc['bytes'], 'md5' => $enc['md5']]);
         if ($driveError === false) {
             return $row;
@@ -343,7 +362,7 @@ class Backups
         if (empty($row['drive_file_id'])) {
             $stage = 'upload';
             $file = $this->drive->put($this->localFile($row), $row['file_name'], $this->drive->folder($row['site'], $folder), $row['md5'],
-                ['site' => $row['site'], 'kind' => $row['kind'], 'sha256' => (string) $row['plain_sha256']]);
+                ['site' => $row['site'], 'kind' => $row['kind'], 'sha256' => (string) $row['plain_sha256']], Pace::for($row['kind']));
             $row = $this->save($row, ['drive_file_id' => $file['id'], 'drive_folder' => $folder]);
         }
         if ($row['kind'] === 'db') {
@@ -372,13 +391,27 @@ class Backups
             ->map(fn ($r) => (array) $r)->values()->all();
     }
 
+    private static function md5(string $path, ?Pace $pace): string
+    {
+        $md5 = hash_init('md5');
+        $handle = fopen($path, 'rb');
+        while (! feof($handle)) {
+            $data = (string) fread($handle, 256 * 1024);
+            hash_update($md5, $data);
+            $pace?->used(strlen($data));
+        }
+        fclose($handle);
+
+        return hash_final($md5);
+    }
+
     /** One failed upload once more. Its finished_at stays: how old a backup is counts from when it was made. */
     private function sendAgain(array $row): array
     {
         $stage = 'upload';
         $tries = (int) $row['upload_tries'] + 1;
         try {
-            if (! hash_equals((string) $row['md5'], (string) md5_file($this->localFile($row)))) {
+            if (! hash_equals((string) $row['md5'], self::md5($this->localFile($row), Pace::for($row['kind'])))) {
                 // Never sent: a damaged file must not take the place of a good one
                 $tries = (int) config('backups.retry.tries', 24);
 

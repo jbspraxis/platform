@@ -394,7 +394,9 @@ try {
     $pem = [System.IO.File]::ReadAllText($Key)
     $mine = [JbsBackup]::Fingerprint($pem)
     Write-Host ''
-    Write-Host "Backup:  $($header.site), $($header.kind) of $($header.date) ($([math]::Round($header.size / 1MB, 1)) MB once opened)"
+    # A files backup doesn't state its size: it is encrypted while it is made. Opened, it is as large as the file itself.
+    $size = if ($header.size) { $header.size } else { (Get-Item -LiteralPath $File).Length }
+    Write-Host "Backup:  $($header.site), $($header.kind) of $($header.date) ($([math]::Round($size / 1MB, 1)) MB once opened)"
     Write-Host "Key:     $(($mine.Substring(0, 32) -split '(.{4})' | Where-Object { $_ }) -join ' ')"
     if ($header.key -and $header.key -ne $mine) {
         throw "This backup was made for another key (fingerprint $(($header.key.Substring(0, 32) -split '(.{4})' | Where-Object { $_ }) -join ' ')). Use the key that was current then."
