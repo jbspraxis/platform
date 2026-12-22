@@ -13,6 +13,7 @@
 # With the config cached, Laravel reads .env only when the cache is built: so on every run (also when nothing was
 # released) an app whose .env changed since its caches were built (an edit in cPanel's File Manager) gets them
 # built again, and the edit takes effect within a minute, as it did without the cache.
+# So after editing .env, never run `artisan optimize` by hand: wait for this script (see warm()).
 # Pause:  touch ~/deploy/PAUSED      Dry run:  DRY=1 ~/deploy/jbspraxis-deploy.sh
 # A failed release is not retried; the next release (a new push to main) is.
 # Test: deploy/server/tests/deploy-test.sh runs this against a throwaway home with stubs (DEPLOY_HOME, DEPLOY_PHP).
@@ -36,18 +37,26 @@ flock -n 9 || exit 0
 # no request pays to read every config file, register every route, scan app/Listeners or compile a Blade view.
 # If building them fails the app runs without them (slower, as before this step existed) and the run says so.
 # The .env it was built from is remembered (~/deploy/env-<app>.sha1) for the check below.
+WARM_WAIT=${DEPLOY_WARM_WAIT:-10}
 warm() {
   local app=$1 dir="$H/$1"
   [ -f "$dir/artisan" ] || return 0
   (cd "$dir" && $PHP artisan optimize:clear >/dev/null 2>&1)
-  if (cd "$dir" && $PHP artisan optimize >> "$LOG" 2>&1); then
-    env_sum "$app" > "$STATE/env-$app.sha1"
-    return 0
-  fi
+  # Building the view cache first deletes every compiled view. Two builds at once (someone running artisan optimize by
+  # hand on the server, 1 Dec 2026) delete each other's half-written files and both stop at "rename(...): No such file".
+  # So wait for the other one to finish and build again; no optimize:clear in between, which would break it once more.
+  for (( try = 1; try <= 3; try++ )); do
+    if (cd "$dir" && $PHP artisan optimize >> "$LOG" 2>&1); then
+      [ "$try" -gt 1 ] && log "  $app: artisan optimize worked at try $try"
+      env_sum "$app" > "$STATE/env-$app.sha1"
+      return 0
+    fi
+    [ "$try" -lt 3 ] && { log "  $app: artisan optimize stopped (try $try of 3): trying again in ${WARM_WAIT}s"; sleep "$WARM_WAIT"; }
+  done
   (cd "$dir" && $PHP artisan optimize:clear >/dev/null 2>&1)
   # Remembered all the same: without caches the app reads this .env itself, and a failing build isn't retried every minute
   env_sum "$app" > "$STATE/env-$app.sha1"
-  log "  $app: artisan optimize failed; it runs without Laravel's caches until the next release or .env change"
+  log "  $app: artisan optimize failed 3 times; it runs without Laravel's caches until the next release or .env change"
   return 1
 }
 env_sum() { if [ -f "$H/$1/.env" ]; then sha1sum < "$H/$1/.env" | cut -c1-40; else echo none; fi; }

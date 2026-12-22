@@ -18,6 +18,8 @@ use Illuminate\Support\Str;
  * At most 6 alert emails an hour, so an error storm cannot flood the inbox.
  * newErrors() and health() also put a notification in the HQ bell of every staff member who can
  * open System health (and so on their phones, docs/PWA.md), with or without an alert email address.
+ * digest() and the watchdog do so when their email cannot be sent. While the mail server does not answer
+ * nothing is emailed, and only MailOutage speaks: one notification per outage.
  */
 class MonitorAlerts
 {
@@ -26,7 +28,9 @@ class MonitorAlerts
     public static function newErrors(): int
     {
         $groups = DB::table('monitor_error_groups')->whereNull('alerted_at')->where('status', 'new')
-            ->orderByDesc('last_seen_at')->limit(10)->get();
+            ->orderByDesc('last_seen_at')->orderByDesc('id')->lazy(50)
+            // Before the 10 are taken, so many emails lost to one outage can't hide a real new error behind them
+            ->reject(fn ($g) => MailOutage::explains($g))->take(10)->values()->collect();
         if ($groups->isEmpty() || !self::allowed()) {
             return 0;
         }
@@ -57,6 +61,9 @@ class MonitorAlerts
         foreach (HealthChecks::all() as $check) {
             if ($check['state'] !== 'bad' || !in_array($check['key'], self::URGENT_CHECKS, true)) {
                 continue;
+            }
+            if ($check['announced'] ?? false) {
+                continue; // a mail outage: MailOutage has sent its one notification
             }
             $key = 'health_alert:' . $check['key'];
             $last = ErrorMonitor::state($key);
@@ -91,12 +98,18 @@ class MonitorAlerts
         $top = DB::table('monitor_error_groups')->where('last_seen_at', '>=', now()->subDay())->whereIn('status', ['new', 'investigating'])
             ->orderByDesc('occurrences')->limit(10)->get();
 
-        return self::send(SystemAlert::dailyReport(
-            HealthChecks::worst($checks),
+        $worst = HealthChecks::worst($checks);
+        $mailed = self::send(SystemAlert::dailyReport(
+            $worst,
             $lagos->toDateString(),
             array_map(fn ($c) => ['label' => $c['label'], 'state' => $c['state'], 'detail' => $c['detail']], $checks),
             $top->map(fn ($g) => self::line($g))->all(),
         ));
+        if (!$mailed && config('services.monitor.alert_email')) {
+            $red = array_column(array_filter($checks, fn ($c) => $c['state'] === 'bad'), 'label');
+            self::notifyStaff('Today’s HQ report could not be emailed', ($red ? 'Needs attention: ' . implode(', ', $red) . '.' : 'No check is red.') . ' The full report is in System health.');
+        }
+        return $mailed;
     }
 
     private static function line(object $g): string
@@ -117,24 +130,30 @@ class MonitorAlerts
         return true;
     }
 
-    /** Team alerts are English only. A failure is logged, never thrown: monitoring must not break what it watches. */
+    /**
+     * Team alerts are English only. A failure never throws: monitoring must not break what it watches. A mail server
+     * that does not answer is noted by MailOutage; anything else (a refused password or address) is logged.
+     */
     private static function send(SystemAlert $mail): bool
     {
         $to = config('services.monitor.alert_email');
-        if (!$to) {
+        if (!$to || MailOutage::sendingIsDown()) {
             return false;
         }
         try {
             Mail::to($to)->locale('en')->send($mail);
+            MailOutage::sendingWorked();
             return true;
         } catch (\Throwable $e) {
-            Log::warning('Monitor: alert email failed', ['message' => $e->getMessage()]);
+            if (!MailOutage::sendingFailed($e)) {
+                Log::warning('Monitor: alert email failed', ['message' => $e->getMessage()]);
+            }
             return false;
         }
     }
 
     /** A bell notification (pushed like any other) for each staff member who can open System health. Never throws. */
-    private static function notifyStaff(string $title, string $message): bool
+    public static function notifyStaff(string $title, string $message): bool
     {
         try {
             $rows = array_map(fn ($userId) => [

@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Support\Monitor\ErrorMonitor;
 use App\Support\Monitor\FormsSelfTest;
 use App\Support\Monitor\LogScanner;
+use App\Support\Monitor\MailOutage;
 use App\Support\Monitor\MonitorAlerts;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -30,6 +31,7 @@ class MonitorRun extends Command
         } catch (\Throwable $e) {
             report($e);
         }
+        MailOutage::probe();
         $alerted = MonitorAlerts::newErrors();
         $health = MonitorAlerts::health();
         $digest = MonitorAlerts::digest();

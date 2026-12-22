@@ -9,7 +9,7 @@ use Illuminate\Support\Str;
 
 /**
  * The owner's bell about the backups (owner's decision 7): a site failed or is older than 26 hours, an upload's
- * checksum didn't match, a database no site claims. Owners only (the protected staff role); it opens System health
+ * checksum didn't match, Google Drive is full (once, not once per site), a database no site claims. Owners only (the protected staff role); it opens System health
  * and is pushed to their phone like any other bell. once() rings at most once per key in a period.
  */
 final class Bells

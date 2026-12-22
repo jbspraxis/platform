@@ -22,6 +22,8 @@ use Symfony\Component\Mime\Email;
  *   MailSync::make()->account($account);
  *   $server->sent;   // [['account' => email, 'email' => Email, 'raw' => string]]
  *
+ *   $server->down = fn (string $username) => true;        // the server does not answer this mailbox
+ *
  * Folders by default: INBOX, INBOX.Sent (\Sent), INBOX.Drafts (\Drafts), INBOX.Junk (\Junk), INBOX.Trash (\Trash).
  * Flags, UIDs, UIDVALIDITY, MODSEQ (CONDSTORE), MOVE with COPYUID and APPEND with APPENDUID behave like Dovecot.
  */
@@ -35,6 +37,9 @@ class FakeMailServer extends MailServer
 
     /** Make the next SMTP send fail: null, 'auth', 'rejected' or 'temporary' */
     public ?string $smtpFailure = null;
+
+    /** Mailboxes the server does not answer: fn (string $username, array $settings) => bool */
+    public ?\Closure $down = null;
 
     /** Number of IMAP sessions opened (to check that work is batched) */
     public int $sessions = 0;
@@ -130,6 +135,9 @@ class FakeMailServer extends MailServer
 
     public function connect(array $settings, string $username, string $password): ImapSession
     {
+        if ($this->down && ($this->down)($username, $settings)) {
+            throw ImapException::unreachable($settings['imap_host'], (int) $settings['imap_port'], 'Connection timed out');
+        }
         $box = $this->mailboxes[strtolower($username)] ?? null;
         if (! $box || ! hash_equals($box['password'], $password)) {
             throw ImapException::auth('[AUTHENTICATIONFAILED] Authentication failed.');

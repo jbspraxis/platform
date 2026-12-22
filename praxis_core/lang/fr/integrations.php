@@ -55,6 +55,7 @@ return [
             'scopes' => "Google a refusé, car une autorisation n’a pas été accordée. Reconnectez Google et cochez toutes les cases.",
             'not_found' => "Google ne trouve pas cette réunion, cet enregistrement ou ce fichier.",
             'client' => "Google a refusé l’ID client ou le code secret. Vérifiez-les dans Paramètres et accès › Intégrations.",
+            'storage_full' => "Google Drive est plein\u{202F}; Google a donc refusé le fichier. Videz la corbeille du Drive, libérez de l’espace ou achetez du stockage supplémentaire.",
             'failed' => "Google n’a pas répondu comme prévu. Réessayez dans une minute\u{202F}; si le problème persiste, consultez l’état du système.",
             'client_id_required' => "Saisissez l’ID client.",
             'client_id_format' => "Saisissez l’ID client tel que Google l’affiche, se terminant par .apps.googleusercontent.com.",

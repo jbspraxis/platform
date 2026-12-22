@@ -28,10 +28,12 @@ class MailSendException extends RuntimeException
             $code = (int) $m[1];
         }
 
-        if ($code === 535 || $code === 534 || preg_match('/authenticat|535|credentials/i', $text)) {
+        // "454 Temporary authentication failure" is the server's trouble, not a wrong password
+        $temporary = in_array($code, [421, 432, 450, 451, 452, 454], true);
+        if (! $temporary && ($code === 535 || $code === 534 || preg_match('/authenticat|535|credentials/i', $text))) {
             return new self('The outgoing mail server refused the address or password.', 'auth', true, $code ?: null);
         }
-        if (preg_match('/Connection could not be established|Unable to connect|timed out|getaddrinfo|refused/i', $text)) {
+        if (preg_match('/Connection could not be established|Unable to connect|timed out|getaddrinfo|connection refused|actively refused/i', $text)) {
             return new self('Could not reach the outgoing mail server.', 'unreachable', false, $code ?: null);
         }
         if ($code >= 500) {

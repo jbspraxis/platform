@@ -16,8 +16,8 @@ final class Archiver
     public static function tar(array $folders, array $exclude, string $outPath): array
     {
         $home = rtrim((string) config('backups.home'), '/\\');
-        $present = array_values(array_filter($folders, fn ($f) => is_dir($home . '/' . $f)));
-        $missing = array_values(array_diff($folders, $present));
+        $missing = self::missing($folders);
+        $present = array_values(array_diff($folders, $missing));
         if ($present === []) {
             throw new BackupFailed('archive', 'None of the site’s upload folders exist on the server: ' . implode(', ', $folders) . ' (config/backups.php).');
         }
@@ -40,5 +40,18 @@ final class Archiver
             'missing' => $missing,
             'warning' => $code === 1 ? Programs::lastLine($stderr) : null,
         ];
+    }
+
+    /**
+     * Folders that are not on the server
+     *
+     * @param  list<string>  $folders  under the home
+     * @return list<string>
+     */
+    public static function missing(array $folders): array
+    {
+        $home = rtrim((string) config('backups.home'), '/\\');
+
+        return array_values(array_filter($folders, fn ($f) => ! is_dir($home . '/' . $f)));
     }
 }

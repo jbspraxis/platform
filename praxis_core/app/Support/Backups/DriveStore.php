@@ -67,7 +67,7 @@ class DriveStore
     public function put(string $localPath, string $name, string $folderId, string $md5, array $properties = []): array
     {
         for ($attempt = 1; ; $attempt++) {
-            $file = $this->google->driveUpload($localPath, $name, $folderId, $properties);
+            $file = DriveSpace::noting(fn () => $this->google->driveUpload($localPath, $name, $folderId, $properties));
             if (hash_equals($md5, strtolower((string) ($file['md5Checksum'] ?? '')))) {
                 break;
             }
@@ -100,7 +100,7 @@ class DriveStore
                 return null;
             }
         }
-        $copy = $this->google->driveCopy($fileId, $name, $folder);
+        $copy = DriveSpace::noting(fn () => $this->google->driveCopy($fileId, $name, $folder));
         if (! hash_equals($md5, strtolower((string) ($copy['md5Checksum'] ?? '')))) {
             $this->google->driveTrash((string) $copy['id']);
 

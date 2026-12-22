@@ -11,6 +11,7 @@ use App\Support\Mail\Imap\ImapSession;
 use App\Support\Mail\MailAccess;
 use App\Support\Mail\MailNotices;
 use App\Support\Mail\MailServer;
+use App\Support\Monitor\MailOutage;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -27,7 +28,8 @@ use Throwable;
  * server renumbered the folder: HQ's copy of it is dropped and read again.
  *
  * One run at a time per mailbox (cache lock). A refused password marks the mailbox needs_reconnect and tells its
- * managers once; it is not tried again until someone enters the password.
+ * managers once; it is not tried again until someone enters the password. A server that does not answer is one alert
+ * per outage (App\Support\Monitor\MailOutage), not an error for every try.
  */
 final class MailSync
 {
@@ -91,8 +93,9 @@ final class MailSync
             }
 
             $account->forceFill(['last_synced_at' => now(), 'last_error' => null])->save();
+            MailOutage::mailboxUp($account);
         } catch (ImapException $e) {
-            $this->failed($account, $e);
+            $this->failed($account, $e, $session !== null);
             $result['status'] = 'error';
             $result['error'] = $e->getMessage();
         } catch (Throwable $e) {
@@ -325,8 +328,16 @@ final class MailSync
         return [$updated, $threads, true];
     }
 
-    private function failed(MailAccount $account, ImapException $e): void
+    /** @param  bool  $signedIn  the server had let this mailbox in before it failed */
+    private function failed(MailAccount $account, ImapException $e, bool $signedIn): void
     {
+        $silent = in_array($e->reason, ['unreachable', 'timeout', 'tls', 'protocol'], true);
+        if ($silent && ! $signedIn) {
+            MailOutage::down('imap', $account->imap_host, $e->getMessage());
+        } else {
+            MailOutage::up('imap', $account->imap_host); // it answered, whatever it said
+        }
+
         if ($e->reason === 'auth') {
             $wasActive = $account->status === 'active';
             $account->forceFill(['status' => 'needs_reconnect', 'last_error' => mb_substr($e->getMessage(), 0, 500)])->save();
@@ -338,6 +349,9 @@ final class MailSync
         }
 
         $account->forceFill(['last_error' => mb_substr($e->getMessage(), 0, 500)])->save();
+        if ($silent && ! MailOutage::mailboxDown($account)) {
+            return; // the next run tries again; MailOutage speaks up when it lasts
+        }
         Log::warning('Mail sync: server problem', ['account' => $account->id, 'reason' => $e->reason, 'error' => $e->getMessage()]);
     }
 

@@ -37,6 +37,7 @@ notification click ────────────────────�
 DB insert into notifications (anywhere) ─► DB::listen flag ─► app()->terminating ─► PushDispatcher::dispatchPending()
 schedule: pwa:push-pending every minute (safety net), pwa:push-prune daily
 MonitorAlerts::newErrors()/health() ─► bell notifications for staff with system.view ─► pushed like any other
+MailOutage (mail server down 10 minutes: one per outage), digest() and MonitorWatchdog when their email can't be sent ─► the same
 ```
 
 - **No Vite, no Composer, no npm changes.** The app's own files live in `praxis_core/resources/pwa/` and are served by Laravel on the HQ host only at `/pwa/v/{version}/{path}` (`App\Support\Pwa\Pwa::asset()`), so they never depend on the shared Vite build and never exist on the portal or the public site. `{version}` is a 10-character hash of the files in `resources/pwa` (paths, sizes, times); a new version means new addresses, so each one is cached for a year.

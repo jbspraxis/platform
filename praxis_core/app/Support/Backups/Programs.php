@@ -64,6 +64,7 @@ final class Programs
     /** The last few lines of a file, for an error message */
     public static function tail(string $path, int $bytes = 1500): string
     {
+        clearstatcache(true, $path);
         $size = @filesize($path) ?: 0;
         if ($size === 0) {
             return '';

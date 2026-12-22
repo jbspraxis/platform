@@ -103,6 +103,9 @@ final class ImapClient
             }
         } catch (ImapException $e) {
             if ($e->reason === 'command') {
+                if (ImapException::isTemporary((string) $e->serverText)) {
+                    throw new ImapException("{$this->host} could not check the password just now.", 'unreachable', $e->serverText);
+                }
                 throw ImapException::auth($e->serverText);
             }
             throw $e;

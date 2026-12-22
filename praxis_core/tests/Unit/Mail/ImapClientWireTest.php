@@ -143,6 +143,25 @@ class ImapClientWireTest extends TestCase
         }
     }
 
+    public function test_a_server_that_cannot_check_passwords_just_now_is_not_a_wrong_password(): void
+    {
+        $port = $this->serve([
+            'greeting' => '* OK [CAPABILITY IMAP4rev1 AUTH=LOGIN] ready',
+            'steps' => [
+                ['expect' => '^LOGIN "me@x\.com" "secret"$', 'reply' => ['TAG NO [UNAVAILABLE] Temporary authentication failure.']],
+            ],
+        ]);
+
+        $client = new ImapClient('127.0.0.1', $port, 'none', 5, false);
+        $client->connect();
+        try {
+            $client->login('me@x.com', 'secret');
+            $this->fail('It must throw');
+        } catch (ImapException $e) {
+            $this->assertSame('unreachable', $e->reason);
+        }
+    }
+
     public function test_unreachable_server(): void
     {
         $client = new ImapClient('127.0.0.1', 1, 'none', 2, false);
