@@ -74,6 +74,10 @@ return Application::configure(basePath: dirname(__DIR__))
             \Livewire\Mechanisms\HandleComponents\CorruptComponentPayloadException::class,
         ]);
 
+        // Bots posting files to a sign-in page (which takes none): 400, not an error of ours (App\Support\SignIn\UploadProbe)
+        $exceptions->dontReportWhen(fn (\Throwable $e) => \App\Support\SignIn\UploadProbe::matches($e));
+        $exceptions->render(fn (\Livewire\Features\SupportFileUploads\MissingFileUploadsTraitException $e) => \App\Support\SignIn\UploadProbe::answer($e));
+
         // Every reported error also goes to HQ → System Health (grouped, with "Copy for AI")
         $exceptions->report(function (\Throwable $e) {
             \App\Support\Monitor\ErrorMonitor::captureException($e);

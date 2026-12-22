@@ -54,7 +54,7 @@ final class Status
             $bad = [];
             $warn = [];
             if ($db && self::failed($db)) {
-                $bad[] = 'Last database backup failed' . ($db->stage ? " ({$db->stage})" : '') . ': ' . mb_substr((string) ($db->error ?: 'it did not finish'), 0, 200);
+                $bad[] = 'Last database backup failed' . ($db->stage ? " ({$db->stage})" : '') . ': ' . mb_substr((string) ($db->error ?: 'it did not finish'), 0, 200) . self::again($db);
             }
             if ($dbOk && Carbon::parse($dbOk->finished_at)->lt(now()->subHours($staleHours))) {
                 $bad[] = 'The last good database backup is older than ' . $staleHours . ' hours.';
@@ -70,7 +70,7 @@ final class Status
                 if ($config['files'] === []) {
                     $warn[] = 'No upload folders set for the weekly files backup.';
                 } elseif ($files && self::failed($files)) {
-                    $bad[] = 'Last files backup failed' . ($files->stage ? " ({$files->stage})" : '') . ': ' . mb_substr((string) ($files->error ?: 'it did not finish'), 0, 200);
+                    $bad[] = 'Last files backup failed' . ($files->stage ? " ({$files->stage})" : '') . ': ' . mb_substr((string) ($files->error ?: 'it did not finish'), 0, 200) . self::again($files);
                 } elseif ($filesOk && Carbon::parse($filesOk->finished_at)->lt(now()->subDays($filesDays))) {
                     $warn[] = 'The last files backup is older than ' . $filesDays . ' days.';
                 } elseif (! $filesOk && $setUpAt && Carbon::parse($setUpAt)->lt(now()->subDays($filesDays))) {
@@ -126,7 +126,8 @@ final class Status
 
     /**
      * backups:check, hourly: a site whose last good database backup is older than 26 hours rings the owner once a
-     * day, a files backup older than 8 days once a week. Nothing rings before the setup.
+     * day, a files backup older than 8 days once a week. Nothing rings before the setup. While Google Drive is full,
+     * the sites waiting only for it ring together, once a day, instead of one by one.
      *
      * @return list<string>
      */
@@ -136,20 +137,41 @@ final class Status
             return ['Not set up yet: nothing to check.'];
         }
         $lines = [];
+        $full = DriveSpace::fullSince();
+        $waiting = [];
         foreach (self::sites() as $site) {
             $stale = collect($site['notes'])->first(fn ($n) => str_contains($n, 'older than ' . (int) config('backups.stale_hours', 26)) || str_starts_with($n, 'No database backup'));
+            if ($stale && $full && $site['db'] && Backups::willRetry($site['db'])) {
+                $waiting[] = $site['site'];
+                $stale = null;
+            }
             if ($stale && Bells::once('stale:' . $site['site'], 24, "{$site['label']}: no backup for over " . (int) config('backups.stale_hours', 26) . ' hours',
                 $stale . ' ' . ($site['db_ok'] ? 'Last good one: ' . Carbon::parse($site['db_ok']->finished_at)->timezone('Africa/Lagos')->format('D j M, H:i') . ' (Lagos).' : '') . ' See System health › Server backups.')) {
                 $lines[] = "{$site['site']}: rang the owner ({$stale})";
             }
             $files = collect($site['notes'])->first(fn ($n) => str_contains($n, 'files backup is older') || str_starts_with($n, 'No files backup'));
+            if ($files && $full) {
+                $files = null;
+            }
             if ($files && Bells::once('stale-files:' . $site['site'], 24 * 7, "{$site['label']}: no files backup for over " . (int) config('backups.files_stale_days', 8) . ' days',
                 $files . ' See System health › Server backups.')) {
                 $lines[] = "{$site['site']}: rang the owner ({$files})";
             }
         }
 
+        if ($waiting && Bells::once('drive-still-full', 24, 'Google Drive is still full', 'No new backup of ' . implode(', ', $waiting)
+            . ' has reached Google Drive for over ' . (int) config('backups.stale_hours', 26) . ' hours: it has been full since '
+            . $full->timezone('Africa/Lagos')->format('D j M, H:i') . ' (Lagos time). Free some space, and HQ sends the waiting files by itself within the hour.')) {
+            $lines[] = 'Google Drive is still full: rang the owner (' . implode(', ', $waiting) . ').';
+        }
+
         return $lines ?: ['Every site is within its limits.'];
+    }
+
+    /** What HQ does about a failed upload, after its error */
+    private static function again(object $row): string
+    {
+        return Backups::willRetry($row) ? ' HQ sends the file again by itself every hour.' : '';
     }
 
     private static function failed(object $row): bool

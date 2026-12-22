@@ -19,7 +19,7 @@ class HealthChecks
     public static function all(?array $backupSites = null): array
     {
         $checks = [];
-        $keys = ['scheduler', 'errors', 'email', 'ai', 'integrations', 'backups', 'queue', 'logs', 'leads', 'rates', 'config', 'push'];
+        $keys = ['scheduler', 'errors', 'email', 'ai', 'integrations', 'backups', 'drive', 'queue', 'logs', 'leads', 'rates', 'config', 'push'];
         // How the web server runs PHP can only be seen from a page: the cron's command-line PHP has its own settings
         if (PHP_SAPI !== 'cli' && PHP_SAPI !== 'phpdbg') {
             $keys[] = 'speed';
@@ -73,13 +73,25 @@ class HealthChecks
 
     private static function email(): array
     {
+        // Told: down for 10 minutes or more. MailOutage has sent the notification, so MonitorAlerts::health() does not
+        $down = MailOutage::open();
+        if ($told = array_filter($down, fn ($o) => $o['told'])) {
+            return ['label' => 'Email sending', 'state' => 'bad', 'announced' => true,
+                'detail' => implode(' ', array_map(MailOutage::describe(...), $told)),
+                'fix' => 'HQ keeps trying and closes this by itself when the server answers. If it lasts, check the server in cPanel or ask the hosting company.'];
+        }
+
         // Open failures only, as in the errors check: one marked fixed reopens by itself if it comes back (ErrorMonitor)
         $n = DB::table('monitor_error_groups')->where('last_seen_at', '>=', now()->subDay())->whereIn('status', ['new', 'investigating'])
             ->where(fn ($q) => $q->where('message', 'like', '%email failed%')->orWhere('message', 'like', '%Connection could not be established%')->orWhere('message', 'like', '%Expected response code%'))
             ->sum('occurrences');
+        // Down for less than 10 minutes: shown, but not alerted yet (it may be back in a minute)
+        if (! $n && $down) {
+            return ['label' => 'Email sending', 'state' => 'warn', 'detail' => implode(' ', array_map(MailOutage::describe(...), $down)) . ' HQ is trying again.', 'fix' => null];
+        }
         return ['label' => 'Email sending', 'state' => $n ? 'bad' : 'ok',
             'detail' => $n ? "Emails failed {$n} time(s) recently (enquiry confirmations, alerts or reports)." : 'No email failures in the last 24 hours.',
-            'fix' => $n ? 'Check MAIL_* in .env and the mailbox in cPanel → Email Accounts.' : null];
+            'fix' => $n ? 'Check MAIL_* in .env and the mailbox in cPanel → Email Accounts.' : null, 'announced' => (bool) $down];
     }
 
     private static function ai(): array
@@ -127,6 +139,12 @@ class HealthChecks
     private static function backups(?array $sites = null): array
     {
         return \App\Support\Backups\Status::check($sites);
+    }
+
+    /** Google Drive's space (docs/BACKUPS.md 8), from the last hourly reading: the page never waits for Google */
+    private static function drive(): array
+    {
+        return \App\Support\Backups\DriveSpace::check();
     }
 
     private static function queue(): array

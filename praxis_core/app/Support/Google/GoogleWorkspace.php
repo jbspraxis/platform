@@ -447,6 +447,24 @@ class GoogleWorkspace
     }
 
     /**
+     * The account's storage, in bytes (Gmail and Photos count in `used`; Drive's bin counts until it is emptied).
+     * `limit` is null on a plan without one. Drive's about method accepts the drive.file scope. A failed read is
+     * thrown but not logged: it is only a measurement, asked again an hour later (Backups\DriveSpace).
+     *
+     * @return array{limit: ?int, used: int, trash: int}
+     */
+    public function driveStorage(): array
+    {
+        $quota = $this->call('get', self::DRIVE . '/about', ['fields' => 'storageQuota'], quiet: true)['storageQuota'] ?? null;
+        if (! is_array($quota) || ! isset($quota['usage'])) {
+            throw new GoogleUnavailable('failed');
+        }
+        $limit = (int) ($quota['limit'] ?? 0);
+
+        return ['limit' => $limit > 0 ? $limit : null, 'used' => (int) $quota['usage'], 'trash' => (int) ($quota['usageInDriveTrash'] ?? 0)];
+    }
+
+    /**
      * Uploads a file of any size with Drive's resumable protocol, a chunk at a time, so it never sits in memory. A
      * dropped connection or a passing Google error resumes from the last byte Drive has, five times in a row at most.
      *
@@ -542,8 +560,8 @@ class GoogleWorkspace
 
     // ---- Plumbing ---------------------------------------------------------------------------------------------
 
-    /** One API call with a fresh access token; a 401 refreshes the token once and retries */
-    protected function call(string $method, string $url, array $query = [], ?array $body = null): array
+    /** One API call with a fresh access token; a 401 refreshes the token once and retries. $quiet: a failure isn't logged */
+    protected function call(string $method, string $url, array $query = [], ?array $body = null, bool $quiet = false): array
     {
         for ($attempt = 0; ; $attempt++) {
             $token = $this->accessToken($attempt > 0);
@@ -565,7 +583,7 @@ class GoogleWorkspace
             if ($response->successful()) {
                 return $response->json() ?? [];
             }
-            throw $this->failure($response, $url);
+            throw $this->failure($response, $url, $quiet);
         }
     }
 
@@ -594,10 +612,12 @@ class GoogleWorkspace
         return $names;
     }
 
-    private function failure(Response $response, string $url): GoogleUnavailable
+    private function failure(Response $response, string $url, bool $quiet = false): GoogleUnavailable
     {
         $reason = (string) ($response->json('error.errors.0.reason') ?? $response->json('error.status') ?? '');
         $kind = match (true) {
+            // The account's storage is full. Not a rate limit: trying again a minute later can't help
+            $reason === 'storageQuotaExceeded' => 'storage_full',
             $response->status() === 429, in_array($reason, ['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded', 'dailyLimitExceeded', 'RESOURCE_EXHAUSTED'], true) => 'quota',
             $response->status() === 401 => 'revoked',
             $response->status() === 403 && in_array($reason, ['insufficientPermissions', 'PERMISSION_DENIED', 'ACCESS_TOKEN_SCOPE_INSUFFICIENT'], true) => 'scopes',
@@ -607,7 +627,7 @@ class GoogleWorkspace
         if ($kind === 'revoked') {
             $this->markRevoked();
         }
-        if (in_array($kind, ['failed', 'scopes'], true)) {
+        if (! $quiet && in_array($kind, ['failed', 'scopes'], true)) {
             Log::warning('Google: a call failed', ['api' => parse_url($url, PHP_URL_HOST), 'status' => $response->status(), 'reason' => $reason]);
         }
 

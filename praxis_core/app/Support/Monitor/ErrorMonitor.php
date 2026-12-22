@@ -204,6 +204,7 @@ class ErrorMonitor
             '/syntax error|ParseError|unexpected end of file/i' => 'A PHP or Blade file has a syntax error, so the page cannot load. Check the file named below.',
             '/cURL error 28|timed out|Operation timed out/i' => 'A call to an outside service (AI, email, payment) took too long and was stopped.',
             '/high demand|overloaded|UNAVAILABLE|status":503/i' => 'The AI provider was busy. The chat retries on the backup provider automatically.',
+            '/^\s*Mail outage:/i' => 'The mail server did not answer for 10 minutes or more. HQ keeps trying and marks this fixed by itself when it answers. If it lasts, check the server in cPanel or ask the hosting company.',
             '/email failed|Connection could not be established|Expected response code|stream_socket_client/i' => 'An email could not be sent. Check the mail server settings (MAIL_* in .env) and the mailbox in cPanel.',
             '/Allowed memory size .* exhausted/i' => 'PHP ran out of memory, usually from loading too much data at once.',
             '/Maximum execution time/i' => 'A request ran too long and PHP stopped it.',

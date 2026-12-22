@@ -18,6 +18,10 @@ class AppServiceProvider extends ServiceProvider
         }
         $this->app->singleton('filesystem', fn ($app) => new \App\Support\FilesystemManager($app));
 
+        // A database restart lasts seconds: wait for it instead of failing the page (App\Support\Database\RetriesConnecting)
+        $this->app->bind('db.connector.mysql', \App\Support\Database\RetryingMySqlConnector::class);
+        $this->app->bind('db.connector.mariadb', \App\Support\Database\RetryingMariaDbConnector::class);
+
         // Every flash message becomes a toast in the corner, on a Livewire update as well as on a page load
         // (App\Support\Flash\Toasts, resources/views/components/flash.blade.php). Registered here, not in boot():
         // Livewire wires its component hooks once, when its own provider boots (ComponentHookRegistry::boot), which is

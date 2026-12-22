@@ -31,6 +31,10 @@ return [
     // Seconds to wait for the mail server to answer
     'timeout' => (int) env('MAIL_CLIENT_TIMEOUT', 20),
 
+    // Minutes a mail server may stay silent before HQ says so: one error and one phone notification per outage
+    // (App\Support\Monitor\MailOutage)
+    'outage_after' => (int) env('MAIL_CLIENT_OUTAGE_AFTER', 10),
+
     // Check the server's certificate (only ever turn off for a local test server)
     'verify_tls' => (bool) env('MAIL_CLIENT_VERIFY_TLS', true),
 

@@ -39,6 +39,12 @@ class ImapException extends RuntimeException
         return new self('The mail server refused the address or password.', 'auth', $serverText);
     }
 
+    /** Its answer to a sign-in is about itself ("[UNAVAILABLE] Temporary authentication failure"), not about the password */
+    public static function isTemporary(string $serverText): bool
+    {
+        return (bool) preg_match('/\[(UNAVAILABLE|INUSE|LIMIT|SERVERBUG)\]|temporar|internal (error|authentication failure)/i', $serverText);
+    }
+
     public static function timeout(string $host): self
     {
         return new self("{$host} stopped answering.", 'timeout');

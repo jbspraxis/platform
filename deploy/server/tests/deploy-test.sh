@@ -26,6 +26,11 @@ case "$1" in
   artisan)
     [ "$2" = migrate ] && [ "${MIGRATE_FAIL:-0}" = 1 ] && exit 1
     [ "$2" = optimize ] && [ "${OPTIMIZE_FAIL:-0}" = 1 ] && exit 1
+    # Fails the first OPTIMIZE_FAIL_FIRST times, as when another build deletes its files
+    if [ "$2" = optimize ] && [ -n "${OPTIMIZE_FAIL_FIRST:-}" ]; then
+      n=$(cat "$STUB_LOG.optimize-tries" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_LOG.optimize-tries"
+      [ "$n" -lt "$OPTIMIZE_FAIL_FIRST" ] && exit 1
+    fi
     # What the live code was when the caches were dropped ahead of the copy
     [ "$2" = optimize:clear ] && [ -n "${3:-}" ] && [ -f app/Thing.php ] && cat app/Thing.php >> "$STUB_LOG.code-at-clear" ;;
 esac
@@ -81,7 +86,7 @@ publish() {
 # What the stubs were asked to do in one app, in order: "optimize:clear", "optimize", ...
 artisan_in() { { grep -F "$H/$1 :: artisan " "$STUB_LOG" || true; } | sed 's/.* :: artisan //'; }
 # Run the deployer once; extra NAME=value pairs go to its environment (and so to the stubs)
-deploy() { env "$@" DEPLOY_HOME="$H" DEPLOY_PHP="$BIN/php" PATH="$BIN:$PATH" bash "$DEPLOYER"; }
+deploy() { env "$@" DEPLOY_WARM_WAIT=0 DEPLOY_HOME="$H" DEPLOY_PHP="$BIN/php" PATH="$BIN:$PATH" bash "$DEPLOYER"; }
 run() { RC=0; deploy "$@" > "$H/out.txt" 2>&1 || RC=$?; }
 
 echo "New packages, healthy release"
@@ -154,9 +159,24 @@ run
 publish
 run OPTIMIZE_FAIL=1
 check "the release still went live" same "$RC $(cat "$H/deploy/LIVE")" "0 $B"
+check "it was tried 3 times, without clearing in between" \
+  same "$(artisan_in praxis_core | grep -v "^tinker" | tr '\n' ' ')" "optimize:clear --except=cache,views optimize:clear optimize optimize optimize optimize:clear "
 check "the caches were cleared again so the app runs without them" same "$(artisan_in praxis_core | grep -v "^tinker" | tail -1)" "optimize:clear"
 check "the failure was logged" grep -qF "praxis_core: artisan optimize failed" "$H/deploy/logs/deploy-$(date +%Y%m).log"
 check "and reported in HQ" grep -qF "artisan optimize failed for praxis_core" "$H/deploy/logs/deploy-$(date +%Y%m).log"
+
+echo "Another build deletes this one's files (artisan optimize run by hand at the same moment)"
+setup caches-race
+run
+: > "$STUB_LOG"; rm -f "$STUB_LOG.optimize-tries"
+(cd "$H/work" && echo v2 > praxis_core/app/Thing.php)
+publish
+run OPTIMIZE_FAIL_FIRST=2
+check "the release went live" same "$RC $(cat "$H/deploy/LIVE")" "0 $B"
+check "the third try built the caches, and they were kept" \
+  same "$(artisan_in praxis_core | tr '\n' ' ')" "optimize:clear --except=cache,views optimize:clear optimize optimize optimize "
+check "the log says which try worked" grep -qF "praxis_core: artisan optimize worked at try 3" "$H/deploy/logs/deploy-$(date +%Y%m).log"
+check "HQ was not alerted" same "$(grep -cF "artisan optimize failed for" "$H/deploy/logs/deploy-$(date +%Y%m).log")" 0
 
 echo "A hand edit of .env rebuilds that app's caches, once"
 setup env-edit

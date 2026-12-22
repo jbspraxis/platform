@@ -53,6 +53,7 @@ return [
             'scopes' => 'Google refused because a permission wasn’t granted. Reconnect Google and tick every box.',
             'not_found' => 'Google couldn’t find that meeting, recording or file.',
             'client' => 'Google refused the client ID or secret. Check both in Settings and access › Integrations.',
+            'storage_full' => 'Google Drive is full, so Google refused the file. Empty the Drive’s bin, free some space or buy more storage.',
             'failed' => 'Google didn’t answer as expected. Try again in a minute; if it keeps happening, check System health.',
             'client_id_required' => 'Enter the client ID.',
             'client_id_format' => 'Enter the client ID as Google shows it, ending in .apps.googleusercontent.com.',

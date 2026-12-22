@@ -104,9 +104,22 @@ return [
     'drive' => [
         'root' => 'JBS Praxis – Server backups',
         'readme' => 'READ ME FIRST – how to restore.pdf',
+        // System health › Google Drive space: amber from the first, red from the second (owner's decision, 22 Dec 2026)
+        'warn_percent' => 80,
+        'bad_percent' => 95,
         // Resumable upload chunk: a multiple of 256 KiB, as Drive requires
         'chunk_bytes' => (int) env('BACKUP_DRIVE_CHUNK', 8 * 1024 * 1024),
     ],
+
+    // An upload that failed is sent again by backups:check, hourly, from the encrypted file still on the server: files
+    // of the last `days` days, each at most `tries` times (a full Drive doesn't use one up), and no new file is
+    // started once a run has taken `minutes` minutes
+    'retry' => ['days' => 7, 'tries' => 24, 'minutes' => 20],
+
+    // The weekly files backup reads and writes a lot of disk, and the cPanel account's sites share one disk and CPU
+    // allowance, whatever each program's priority. So it rests `pause_ms` after every `every_mb` it archives or
+    // encrypts (about 4 MB a second at most), and `between_sites` seconds between sites.
+    'gentle' => ['every_mb' => 4, 'pause_ms' => 1000, 'between_sites' => 60],
 
     // The owner's public key (PEM). The private half never leaves the owner's PC (deploy/backups/pc/New-BackupKey.ps1).
     'public_key' => env('BACKUP_PUBLIC_KEY_FILE', resource_path('backups/owner-public-key.pem')),

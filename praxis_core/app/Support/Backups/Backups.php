@@ -17,11 +17,17 @@ use Throwable;
  * the site's daily/ folder on Drive (the last 30), the month's first also in monthly/ (the last 12). backups:files
  * every Sunday at 03:00: each site's upload folders, into files/ (the last 8). One server_backups row per file.
  *
+ * An upload that failed is sent again by itself (retryUploads(), from the hourly backups:check): the encrypted file
+ * is still on the server, so nothing is dumped again, and its row turns good once Drive has it.
+ *
  * Plain dumps exist only in ~/backups/tmp (700) while a file is being made, and are removed straight after; a run
  * starts by removing any left by a run that died. Runs never overlap (a lock file); the second one waits.
  */
 class Backups
 {
+    /** Where a backup can stop with its encrypted file still good on the server */
+    private const UPLOAD_STAGES = ['upload', 'verify', 'monthly'];
+
     public function __construct(
         private MysqlClient $mysql,
         private Cpanel $cpanel,
@@ -91,6 +97,7 @@ class Backups
                 }
                 $this->pruneLocal($site, 'db', (int) config('backups.local_keep.db', 7));
             }
+            DriveSpace::refresh();
 
             if ($failed) {
                 $this->ringFailures('database', $failed);
@@ -119,6 +126,7 @@ class Backups
             $lines = [];
             $failed = [];
 
+            $first = true;
             foreach (Sites::all() as $site => $config) {
                 if (! empty($options['site']) && $options['site'] !== $site) {
                     continue;
@@ -128,6 +136,11 @@ class Backups
 
                     continue;
                 }
+                // Room for the sites' visitors between two archives (config backups.gentle)
+                if (! $first) {
+                    Sleep::for((int) config('backups.gentle.between_sites', 60))->seconds();
+                }
+                $first = false;
                 $row = $this->backupFiles($site, $config, Sites::filesFileName($site, $date), $date, $key, $driveError);
                 $lines[] = $this->describe($row);
                 if ($row['status'] !== 'ok') {
@@ -138,6 +151,7 @@ class Backups
                 }
                 $this->pruneLocal($site, 'files', (int) config('backups.local_keep.files', 2));
             }
+            DriveSpace::refresh();
 
             if ($failed) {
                 $this->ringFailures('files', $failed);
@@ -145,6 +159,69 @@ class Backups
 
             return $lines;
         });
+    }
+
+    /**
+     * Sends the files whose upload failed once more, newest first (backups:check, hourly). Nothing is dumped again.
+     * While the Drive is full and has no room for a file, nothing is sent and no try is used up. A backup that is
+     * running goes first: this waits for the next hour.
+     *
+     * @return list<string> what happened, a line per file
+     */
+    public function retryUploads(): array
+    {
+        if (! $this->setUp() || ! $this->drive->ready()) {
+            return [];
+        }
+        if (! $this->waitingUploads()) {
+            // No upload will show that a full Drive has room again, so the reading does
+            if (DriveSpace::hasRoom()) {
+                DriveSpace::markWorking();
+            }
+
+            return [];
+        }
+
+        return $this->locked(function () {
+            Programs::lowerOwnPriority();
+            $lines = [];
+            $sent = [];
+            $until = now()->addMinutes((int) config('backups.retry.minutes', 20));
+            foreach ($this->waitingUploads() as $row) {
+                if (now()->gte($until)) {
+                    $lines[] = 'The rest waits for the next hour.';
+                    break;
+                }
+                if (DriveSpace::fullSince() !== null && ! DriveSpace::hasRoomFor((int) $row['size_bytes'])) {
+                    $lines[] = 'Google Drive is still full: ' . $row['file_name'] . ' waits on the server.';
+                    break;
+                }
+                $row = $this->sendAgain($row);
+                $lines[] = 'Sent again: ' . $this->describe($row);
+                if (! empty($row['drive_file_id'])) {
+                    $sent[$row['site']][$row['kind']] = true;
+                }
+                if (! empty($row['drive_full'])) {
+                    break;
+                }
+            }
+            foreach ($sent as $site => $kinds) {
+                $lines = [...$lines, ...$this->pruneDrive($site, [...(isset($kinds['db']) ? ['daily', 'monthly'] : []), ...(isset($kinds['files']) ? ['files'] : [])])];
+            }
+            if ($sent) {
+                DriveSpace::refresh();
+            }
+
+            return $lines;
+        }, false);
+    }
+
+    /** Whether backups:check will send this failed backup's file again (System health says so) */
+    public static function willRetry(object $row): bool
+    {
+        return $row->status === 'failed' && in_array($row->stage, self::UPLOAD_STAGES, true) && $row->md5 !== null
+            && (int) ($row->upload_tries ?? 0) < (int) config('backups.retry.tries', 24)
+            && $row->backup_date >= CarbonImmutable::parse(self::today())->subDays((int) config('backups.retry.days', 7))->format('Y-m-d');
     }
 
     /** The backups folder (or a folder in it), made 700 */
@@ -194,12 +271,7 @@ class Backups
             $stage = 'encrypt';
             $row = $this->encryptAndUpload($row, $plain, $key, $driveError, 'daily', ['site' => $site, 'kind' => 'db', 'database' => $database, 'date' => $date], $stage);
 
-            if ($test !== null && ! $test['ok']) {
-                return $this->save($row, ['status' => 'failed', 'stage' => 'restore_test', 'finished_at' => now(),
-                    'error' => RestoreTest::label($test) . ': ' . implode('; ', array_slice($test['mismatches'], 0, 3)) . '. The backup was still encrypted and kept.']);
-            }
-
-            return $this->save($row, ['status' => 'ok', 'stage' => null, 'error' => null, 'finished_at' => now()]);
+            return $this->save($row, $this->outcome($row) + ['finished_at' => now()]);
         } catch (Throwable $e) {
             return $this->fail($row, $e, $stage);
         } finally {
@@ -219,12 +291,8 @@ class Backups
             $row = $this->save($row, ['plain_bytes' => $archive['bytes'], 'plain_sha256' => $archive['sha256']]);
             $stage = 'encrypt';
             $row = $this->encryptAndUpload($row, $plain, $key, $driveError, 'files', ['site' => $site, 'kind' => 'files', 'folders' => $config['files'], 'date' => $date], $stage);
-            if ($archive['missing']) {
-                return $this->save($row, ['status' => 'failed', 'stage' => 'archive', 'finished_at' => now(),
-                    'error' => 'Backed up, but these folders were not found on the server: ' . implode(', ', $archive['missing']) . ' (config/backups.php).']);
-            }
 
-            return $this->save($row, ['status' => 'ok', 'stage' => null, 'error' => $archive['warning'] ? 'tar: ' . $archive['warning'] : null, 'finished_at' => now()]);
+            return $this->save($row, $this->outcome($row, $archive['missing'], $archive['warning']) + ['finished_at' => now()]);
         } catch (Throwable $e) {
             return $this->fail($row, $e, $stage);
         } finally {
@@ -234,6 +302,24 @@ class Backups
         }
     }
 
+    /**
+     * How a backup whose file is where it belongs ended: good, unless its weekly test failed or a folder was missing
+     *
+     * @param  list<string>  $missing
+     */
+    private function outcome(array $row, array $missing = [], ?string $warning = null): array
+    {
+        $test = isset($row['restore_test']) ? json_decode((string) $row['restore_test'], true) : null;
+
+        return match (true) {
+            $test !== null && ! ($test['ok'] ?? false) => ['status' => 'failed', 'stage' => 'restore_test',
+                'error' => RestoreTest::label($test) . ': ' . implode('; ', array_slice((array) ($test['mismatches'] ?? []), 0, 3)) . '. The backup was still encrypted and kept.'],
+            $missing !== [] => ['status' => 'failed', 'stage' => 'archive',
+                'error' => 'Backed up, but these folders were not found on the server: ' . implode(', ', $missing) . ' (config/backups.php).'],
+            default => ['status' => 'ok', 'stage' => null, 'error' => $warning ? 'tar: ' . $warning : null],
+        };
+    }
+
     /** Encrypts into the site's folder on the server, removes the plain file, uploads and checks it */
     private function encryptAndUpload(array $row, string $plain, ?string $key, string|false|null $driveError, string $folder, array $meta, string &$stage): array
     {
@@ -241,7 +327,9 @@ class Backups
             throw new BackupFailed('key', 'There is no backup key on the server yet, so nothing could be encrypted or uploaded. The owner makes one on the PC (docs/BACKUPS.md, section 3).');
         }
         $local = $this->dir($row['site']) . '/' . $row['file_name'];
-        $enc = Envelope::encrypt($plain, $local, $key, $meta + ['name' => basename($plain)]);
+        // The files archives are large: written at a pace that leaves disk and CPU for the sites (config backups.gentle)
+        $enc = Envelope::encrypt($plain, $local, $key, $meta + ['name' => basename($plain), 'sha256' => $row['plain_sha256']],
+            $row['kind'] === 'files' ? Programs::rest(...) : null);
         unlink($plain);
         @chmod($local, 0600);
         $row = $this->save($row, ['size_bytes' => $enc['bytes'], 'md5' => $enc['md5']]);
@@ -253,15 +341,73 @@ class Backups
         if ($driveError !== null) {
             throw new BackupFailed('upload', $driveError . ' The encrypted file is kept on the server.');
         }
-        $file = $this->drive->put($local, $row['file_name'], $this->drive->folder($row['site'], $folder), $enc['md5'],
-            ['site' => $row['site'], 'kind' => $row['kind'], 'sha256' => (string) $row['plain_sha256']]);
-        $row = $this->save($row, ['drive_file_id' => $file['id'], 'drive_folder' => $folder]);
+
+        return $this->upload($row, $folder, $stage);
+    }
+
+    /** The encrypted file on the server to its folder on Drive, checked; the month's first database backup in monthly/ too */
+    private function upload(array $row, string $folder, string &$stage): array
+    {
+        if (empty($row['drive_file_id'])) {
+            $stage = 'upload';
+            $file = $this->drive->put($this->localFile($row), $row['file_name'], $this->drive->folder($row['site'], $folder), $row['md5'],
+                ['site' => $row['site'], 'kind' => $row['kind'], 'sha256' => (string) $row['plain_sha256']]);
+            $row = $this->save($row, ['drive_file_id' => $file['id'], 'drive_folder' => $folder]);
+        }
         if ($row['kind'] === 'db') {
             $stage = 'monthly';
-            $row = $this->save($row, ['monthly_file_id' => $this->drive->monthly($row['site'], $file['id'], $row['file_name'], $enc['md5'])]);
+            $row = $this->save($row, ['monthly_file_id' => $this->drive->monthly($row['site'], $row['drive_file_id'], $row['file_name'], $row['md5'])]);
         }
 
         return $row;
+    }
+
+    // ---- Uploads that failed --------------------------------------------------------------------------------------
+
+    /**
+     * The failed uploads of the last days whose encrypted file is still on the server, newest first. A second run on
+     * the same day replaced the file, so only the last row of a file name counts.
+     *
+     * @return list<array>
+     */
+    private function waitingUploads(): array
+    {
+        $from = CarbonImmutable::parse(self::today())->subDays((int) config('backups.retry.days', 7))->format('Y-m-d');
+
+        return DB::table('server_backups')->where('backup_date', '>=', $from)->orderByDesc('backup_date')->orderByDesc('id')->get()
+            ->unique('file_name')
+            ->filter(fn ($r) => self::willRetry($r) && is_file($this->localFile((array) $r)))
+            ->map(fn ($r) => (array) $r)->values()->all();
+    }
+
+    /** One failed upload once more. Its finished_at stays: how old a backup is counts from when it was made. */
+    private function sendAgain(array $row): array
+    {
+        $stage = 'upload';
+        $tries = (int) $row['upload_tries'] + 1;
+        try {
+            if (! hash_equals((string) $row['md5'], (string) md5_file($this->localFile($row)))) {
+                // Never sent: a damaged file must not take the place of a good one
+                $tries = (int) config('backups.retry.tries', 24);
+
+                throw new BackupFailed('verify', 'The encrypted file on the server changed since it was made, so it was not sent again. The next backup makes a new one.');
+            }
+            $row = $this->upload($row, $row['kind'] === 'files' ? 'files' : 'daily', $stage);
+            $missing = $row['kind'] === 'files' ? Archiver::missing((array) (Sites::all()[$row['site']]['files'] ?? [])) : [];
+
+            return $this->save($row, $this->outcome($row, $missing) + ['upload_tries' => $tries, 'upload_tried_at' => now()]);
+        } catch (Throwable $e) {
+            $full = $e instanceof GoogleUnavailable && $e->reason === 'storage_full';
+            $finished = $row['finished_at'];
+            $row = $this->fail($row, $e, $stage);
+
+            return $this->save($row, ['finished_at' => $finished, 'upload_tried_at' => now(), 'upload_tries' => $full ? $tries - 1 : $tries]) + ['drive_full' => $full];
+        }
+    }
+
+    private function localFile(array $row): string
+    {
+        return $this->dir($row['site']) . '/' . $row['file_name'];
     }
 
     // ---- Drive and the server's copies ----------------------------------------------------------------------------
@@ -274,7 +420,14 @@ class Backups
         }
         try {
             $this->drive->prepare();
-            $this->drive->readme($this->readme);
+            try {
+                $this->drive->readme($this->readme);
+            } catch (GoogleUnavailable $e) {
+                // A full Drive can't take the guide; each backup is still tried, and says so itself
+                if ($e->reason !== 'storage_full') {
+                    throw $e;
+                }
+            }
         } catch (GoogleUnavailable $e) {
             return 'Drive could not be reached: ' . $e->getMessage();
         } catch (Throwable $e) {
@@ -362,10 +515,16 @@ class Backups
         }
     }
 
-    private function locked(callable $work): array
+    /** @param  bool  $wait  false: when another run holds the lock, leave it for later instead of waiting */
+    private function locked(callable $work, bool $wait = true): array
     {
         $handle = fopen($this->dir() . '/.lock', 'c');
         for ($waited = 0; ! flock($handle, LOCK_EX | LOCK_NB); $waited += 30) {
+            if (! $wait) {
+                fclose($handle);
+
+                return ['A backup is running, so the uploads that failed wait for the next hour.'];
+            }
             if ($waited >= 4 * 3600) {
                 fclose($handle);
 
@@ -404,7 +563,9 @@ class Backups
             Log::error('Backups: ' . $row['file_name'] . ' failed at ' . $stage, ['message' => mb_substr($e->getMessage(), 0, 500)]);
         }
 
-        return $this->save($row, ['status' => 'failed', 'stage' => $stage, 'error' => mb_substr($e->getMessage(), 0, 1000), 'finished_at' => now()]);
+        // drive_full is for this run's bells only (Google Drive has its own), never a column
+        return $this->save($row, ['status' => 'failed', 'stage' => $stage, 'error' => mb_substr($e->getMessage(), 0, 1000), 'finished_at' => now()])
+            + ['drive_full' => $e instanceof GoogleUnavailable && $e->reason === 'storage_full'];
     }
 
     private function describe(array $row): string
@@ -425,6 +586,11 @@ class Backups
 
     private function ringFailures(string $what, array $failed): void
     {
+        // A full Drive rang once already, for all of them (DriveSpace::markFull)
+        $failed = array_values(array_filter($failed, fn ($r) => empty($r['drive_full'])));
+        if ($failed === []) {
+            return;
+        }
         $sites = implode(', ', array_unique(array_column($failed, 'site')));
         $first = $failed[0];
         $checksum = collect($failed)->contains(fn ($r) => in_array($r['stage'], ['verify'], true));

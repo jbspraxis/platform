@@ -18,6 +18,8 @@ use Illuminate\Support\Facades\Http;
  *   $drive->failOnly = 'lpc_db';                   // ...only for uploads of that name
  *   $drive->allowDrive(false);                     // the owner hasn't ticked Drive (yet)
  *   $drive->corrupt = fn ($name) => true;          // Drive reports a wrong md5Checksum
+ *   $drive->limit = 15 << 30; $drive->usedElsewhere = 14 << 30;   // the account's storage: a file without room is refused
+ *   $drive->spaceFails = true;                     // the storage figures can't be read
  *   $drive->paths();                               // ['JBS Praxis – Server backups/praxis/daily/praxis_db_….enc', …]
  */
 final class FakeDrive
@@ -31,6 +33,14 @@ final class FakeDrive
     public ?string $failOnly = null;
 
     public ?\Closure $corrupt = null;
+
+    /** The account's storage limit in bytes; null: a plan without one */
+    public ?int $limit = null;
+
+    /** What Gmail, Photos and other files use of it */
+    public int $usedElsewhere = 0;
+
+    public bool $spaceFails = false;
 
     /** @var list<string> "METHOD url [Content-Range]" of every Drive call */
     public array $calls = [];
@@ -116,8 +126,19 @@ final class FakeDrive
         $path = (string) parse_url($url, PHP_URL_PATH);
         parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
 
+        if ($path === '/drive/v3/about' && $method === 'GET') {
+            return $this->spaceFails
+                ? Http::response(['error' => ['code' => 500, 'message' => 'Internal error (FakeDrive)']], 500)
+                : Http::response(['storageQuota' => array_filter(['limit' => $this->limit === null ? null : (string) $this->limit, 'usage' => (string) $this->used(),
+                    'usageInDrive' => (string) $this->used(), 'usageInDriveTrash' => (string) $this->used(true)], fn ($v) => $v !== null)]);
+        }
+
         // Resumable upload: start a session, then chunks
         if ($path === '/upload/drive/v3/files' && $method === 'POST') {
+            if ($this->limit !== null && $this->used() + (int) ($request->header('X-Upload-Content-Length')[0] ?? 0) > $this->limit) {
+                return Http::response(['error' => ['code' => 403, 'message' => 'The user\'s Drive storage quota has been exceeded.',
+                    'errors' => [['domain' => 'usageLimits', 'reason' => 'storageQuotaExceeded', 'message' => 'The user\'s Drive storage quota has been exceeded.']]]], 403);
+            }
             $id = 'session-' . (++$this->sequence);
             $this->sessions[$id] = ['meta' => $request->data(), 'size' => (int) ($request->header('X-Upload-Content-Length')[0] ?? 0), 'bytes' => '', 'file' => null];
 
@@ -148,6 +169,12 @@ final class FakeDrive
         }
 
         return Http::response(['error' => ['code' => 404, 'message' => 'Not found (FakeDrive)', 'errors' => [['reason' => 'notFound']]]], 404);
+    }
+
+    /** Bytes used: files in the bin count until it is emptied */
+    private function used(bool $binOnly = false): int
+    {
+        return ($binOnly ? 0 : $this->usedElsewhere) + array_sum(array_map(fn ($f) => ! $binOnly || $f['trashed'] ? strlen($f['bytes']) : 0, $this->files));
     }
 
     private function chunk(string $session, string $range, string $body)
