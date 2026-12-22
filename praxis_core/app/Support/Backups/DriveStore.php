@@ -64,10 +64,10 @@ class DriveStore
      *
      * @return array{id: string, size: int}
      */
-    public function put(string $localPath, string $name, string $folderId, string $md5, array $properties = []): array
+    public function put(string $localPath, string $name, string $folderId, string $md5, array $properties = [], ?Pace $pace = null): array
     {
         for ($attempt = 1; ; $attempt++) {
-            $file = DriveSpace::noting(fn () => $this->google->driveUpload($localPath, $name, $folderId, $properties));
+            $file = DriveSpace::noting(fn () => $this->google->driveUpload($localPath, $name, $folderId, $properties, $pace ? $pace->used(...) : null));
             if (hash_equals($md5, strtolower((string) ($file['md5Checksum'] ?? '')))) {
                 break;
             }

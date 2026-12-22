@@ -468,14 +468,15 @@ class GoogleWorkspace
      * Uploads a file of any size with Drive's resumable protocol, a chunk at a time, so it never sits in memory. A
      * dropped connection or a passing Google error resumes from the last byte Drive has, five times in a row at most.
      *
+     * @param  ?callable(int): void  $sent  told the bytes of each chunk that reached Drive, so it can slow a large file
      * @return array{id: string, name: string, size: string, md5Checksum: string}
      */
-    public function driveUpload(string $path, string $name, string $parent, array $properties = []): array
+    public function driveUpload(string $path, string $name, string $parent, array $properties = [], ?callable $sent = null): array
     {
         $size = (int) filesize($path);
         $mime = 'application/octet-stream';
         $quarter = 256 * 1024;
-        $chunk = max($quarter, intdiv((int) config('backups.drive.chunk_bytes', 8 << 20), $quarter) * $quarter);
+        $chunk = max($quarter, intdiv((int) config('backups.drive.chunk_bytes', 1 << 20), $quarter) * $quarter);
 
         try {
             $start = $this->driveSend(fn (string $token) => Http::withToken($token)->acceptJson()->timeout(30)->connectTimeout(10)
@@ -505,6 +506,9 @@ class GoogleWorkspace
                 if ($response?->status() === 308) {
                     $offset = self::driveReceived($response);
                     $failures = 0;
+                    if ($sent !== null) {
+                        $sent(strlen($data));
+                    }
 
                     continue;
                 }

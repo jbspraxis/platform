@@ -61,6 +61,28 @@ class EnvelopeTest extends TestCase
         $this->assertFileEquals("{$this->dir}/plain.sql.gz", "{$this->dir}/opened.sql.gz");
     }
 
+    public function test_data_encrypted_as_it_is_made_opens_the_same_whatever_the_size_of_its_pieces(): void
+    {
+        [$private, $public] = self::key();
+        $plain = random_bytes(300001);
+        $pieces = (function () use ($plain) {
+            for ($at = 0, $i = 0; $at < strlen($plain); $i++) {
+                $length = [1, 15, 16, 17, 0, 70000, 33][$i % 7];
+                yield substr($plain, $at, $length);
+                $at += $length;
+            }
+        })();
+        $made = Envelope::seal($pieces, "{$this->dir}/f.enc", $public, ['site' => 'hodlc', 'kind' => 'files', 'name' => 'f.tar.gz', 'date' => '2026-12-27']);
+
+        $this->assertSame([300001, hash('sha256', $plain)], [$made['plain_bytes'], $made['plain_sha256']]);
+        $this->assertSame([filesize("{$this->dir}/f.enc"), md5_file("{$this->dir}/f.enc")], [$made['bytes'], $made['md5']]);
+        $header = Envelope::decrypt("{$this->dir}/f.enc", "{$this->dir}/f.tar.gz", $private);
+        $this->assertSame($plain, file_get_contents("{$this->dir}/f.tar.gz"));
+        // They come before the data in the file, so they can't be known yet; the tag covers every byte
+        $this->assertArrayNotHasKey('size', $header);
+        $this->assertArrayNotHasKey('sha256', $header);
+    }
+
     public function test_chunks_continue_one_counter_even_when_it_carries_over(): void
     {
         $key = random_bytes(32);

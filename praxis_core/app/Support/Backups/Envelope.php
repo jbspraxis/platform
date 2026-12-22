@@ -8,15 +8,15 @@ namespace App\Support\Backups;
  * 4096-bit key, and the data is streamed 1 MB at a time, so a file of any size never sits in memory.
  *
  *   "JBSPRAXIS-BACKUP-1\n"                     19 bytes
- *   header length (4 bytes, big-endian), header JSON: site, kind, name, size and SHA-256 of the plain file, the key's
- *                                              fingerprint, the algorithms
+ *   header length (4 bytes, big-endian), header JSON: site, kind, name, the key's fingerprint, the algorithms, and
+ *                                              the plain file's size and SHA-256 when known beforehand (databases)
  *   locked key length (2 bytes), locked key    RSA-OAEP (SHA-1, MGF1-SHA-1) of the AES key (32 bytes) + MAC key (32)
  *   counter (16 bytes)                         random; AES-256-CTR counts up from it, as `openssl enc -aes-256-ctr`
  *   ciphertext                                 as long as the plain file
  *   tag (32 bytes)                             HMAC-SHA-256, with the MAC key, of everything before it
  *
  * Opening it (deploy/backups/pc/Restore-Backup.ps1, or backups:decrypt) checks the tag before trusting a byte, then
- * the plain file's SHA-256 against the header. Plain OpenSSL can do the same (docs/BACKUPS.md 7.3).
+ * the plain file's SHA-256 against the header if it is there. Plain OpenSSL can do the same (docs/BACKUPS.md 7).
  */
 final class Envelope
 {
@@ -25,10 +25,38 @@ final class Envelope
     private const CHUNK = 1 << 20;   // a multiple of 16, so each chunk's counter follows the last one's
 
     /**
+     * Encrypts a file
+     *
      * @param  array  $meta  site, kind, name (of the plain file); size and sha256 are added
-     * @return array{bytes: int, md5: string} of the encrypted file, for Drive's md5Checksum
+     * @return array{bytes: int, md5: string, plain_bytes: int, plain_sha256: string} as seal()
      */
     public static function encrypt(string $plainPath, string $outPath, string $publicKeyPem, array $meta): array
+    {
+        $in = fopen($plainPath, 'rb');
+        if (! $in) {
+            throw new BackupFailed('encrypt', 'Could not open the files to encrypt.');
+        }
+        try {
+            $chunks = (function () use ($in) {
+                while (($chunk = self::read($in, self::CHUNK)) !== '') {
+                    yield $chunk;
+                }
+            })();
+
+            return self::seal($chunks, $outPath, $publicKeyPem, $meta + ['size' => filesize($plainPath), 'sha256' => hash_file('sha256', $plainPath)]);
+        } finally {
+            fclose($in);
+        }
+    }
+
+    /**
+     * Encrypts data as it is made, so it is never on the disk unencrypted and is gone over once. Its size and SHA-256
+     * are only known at the end, after the header, so they are returned; the tag protects the file without them.
+     *
+     * @param  iterable<string>  $plain  pieces of any length
+     * @return array{bytes: int, md5: string, plain_bytes: int, plain_sha256: string} bytes and md5 (Drive's md5Checksum) are the encrypted file's
+     */
+    public static function seal(iterable $plain, string $outPath, string $publicKeyPem, array $meta, ?Pace $pace = null): array
     {
         $key = openssl_pkey_get_public($publicKeyPem);
         $details = $key ? openssl_pkey_get_details($key) : false;
@@ -45,8 +73,6 @@ final class Envelope
 
         $header = json_encode($meta + [
             'v' => 1,
-            'size' => filesize($plainPath),
-            'sha256' => hash_file('sha256', $plainPath),
             'key' => self::fingerprint($publicKeyPem),
             'created' => gmdate('Y-m-d\TH:i:s\Z'),
             'cipher' => 'AES-256-CTR',
@@ -55,38 +81,52 @@ final class Envelope
         ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         $prefix = self::MAGIC . pack('N', strlen($header)) . $header . pack('n', strlen($locked)) . $locked . $counter;
 
-        $in = fopen($plainPath, 'rb');
         $out = fopen($outPath, 'wb');
-        if (! $in || ! $out) {
-            throw new BackupFailed('encrypt', 'Could not open the files to encrypt.');
+        if (! $out) {
+            throw new BackupFailed('encrypt', 'Could not write the encrypted file on the server.');
         }
         $mac = hash_init('sha256', HASH_HMAC, $macKey);
         $md5 = hash_init('md5');
-        $bytes = 0;
-        $write = function (string $data) use ($out, $md5, &$bytes) {
+        $sha = hash_init('sha256');
+        $bytes = $plainBytes = 0;
+        $write = function (string $data) use ($out, $md5, $pace, &$bytes) {
             if (fwrite($out, $data) !== strlen($data)) {
                 throw new BackupFailed('encrypt', 'The encrypted file could not be written to the server’s disk (is the disk quota full?).');
             }
             hash_update($md5, $data);
             $bytes += strlen($data);
+            $pace?->used(strlen($data));
+        };
+        $encrypt = function (string $data) use ($write, $mac, $aesKey, &$counter) {
+            $cipher = openssl_encrypt($data, 'aes-256-ctr', $aesKey, OPENSSL_RAW_DATA, $counter);
+            $write($cipher);
+            hash_update($mac, $cipher);
+            $counter = self::addBlocks($counter, intdiv(strlen($data), 16));
         };
 
         try {
             $write($prefix);
             hash_update($mac, $prefix);
-            while (($chunk = self::read($in, self::CHUNK)) !== '') {
-                $cipher = openssl_encrypt($chunk, 'aes-256-ctr', $aesKey, OPENSSL_RAW_DATA, $counter);
-                $write($cipher);
-                hash_update($mac, $cipher);
-                $counter = self::addBlocks($counter, intdiv(strlen($chunk), 16));
+            $waiting = '';
+            foreach ($plain as $piece) {
+                hash_update($sha, $piece);
+                $plainBytes += strlen($piece);
+                $waiting .= $piece;
+                // Whole blocks of 16 bytes only, so the counter always carries on where it stopped
+                if ($whole = strlen($waiting) & ~15) {
+                    $encrypt(substr($waiting, 0, $whole));
+                    $waiting = substr($waiting, $whole);
+                }
+            }
+            if ($waiting !== '') {
+                $encrypt($waiting);
             }
             $write(hash_final($mac, true));
         } finally {
-            fclose($in);
             fclose($out);
         }
 
-        return ['bytes' => $bytes, 'md5' => hash_final($md5)];
+        return ['bytes' => $bytes, 'md5' => hash_final($md5), 'plain_bytes' => $plainBytes, 'plain_sha256' => hash_final($sha)];
     }
 
     /**

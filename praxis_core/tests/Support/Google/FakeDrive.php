@@ -180,7 +180,10 @@ final class FakeDrive
     private function chunk(string $session, string $range, string $body)
     {
         $s = &$this->sessions[$session];
-        $received = fn () => strlen($s['bytes']) > 0 ? ['Range' => 'bytes=0-' . (strlen($s['bytes']) - 1)] : [];
+        // By reference: counted when it answers, this chunk included, as Drive does
+        $received = function () use (&$s) {
+            return strlen($s['bytes']) > 0 ? ['Range' => 'bytes=0-' . (strlen($s['bytes']) - 1)] : [];
+        };
         if ($s['file'] !== null) {
             return Http::response($this->resource($this->files[$s['file']]));
         }

@@ -107,14 +107,19 @@ return [
         // System health › Google Drive space: amber from the first, red from the second (owner's decision, 22 Dec 2026)
         'warn_percent' => 80,
         'bad_percent' => 95,
-        // Resumable upload chunk: a multiple of 256 KiB, as Drive requires
-        'chunk_bytes' => (int) env('BACKUP_DRIVE_CHUNK', 8 * 1024 * 1024),
+        // Resumable upload chunk: a multiple of 256 KiB, as Drive requires. Under 2 MB: PHP puts a larger request body
+        // in a temporary file, so the whole backup would be written to the disk once more on its way out.
+        'chunk_bytes' => (int) env('BACKUP_DRIVE_CHUNK', 1024 * 1024),
     ],
 
     // An upload that failed is sent again by backups:check, hourly, from the encrypted file still on the server: files
     // of the last `days` days, each at most `tries` times (a full Drive doesn't use one up), and no new file is
     // started once a run has taken `minutes` minutes
     'retry' => ['days' => 7, 'tries' => 24, 'minutes' => 20],
+
+    // The most disk the weekly files backup uses, in KB a second, reading and writing together. The cPanel plan allows
+    // 1 MB a second for the whole account, so about a third: the sites' visitors keep the rest. 0: no limit.
+    'files_disk_kb' => 350,
 
     // The owner's public key (PEM). The private half never leaves the owner's PC (deploy/backups/pc/New-BackupKey.ps1).
     'public_key' => env('BACKUP_PUBLIC_KEY_FILE', resource_path('backups/owner-public-key.pem')),

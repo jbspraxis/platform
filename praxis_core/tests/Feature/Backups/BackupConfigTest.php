@@ -55,4 +55,16 @@ class BackupConfigTest extends TestCase
                 'public_html/administration/storage', 'public_html/assets/uploads', 'uploads'],
         ], array_map(fn ($s) => $s['files'], Sites::all()));
     }
+
+    /** The plan gives all the account's sites together 1 MB of disk a second (measured on the server, Dec 2026) */
+    public function test_the_files_backup_leaves_the_sites_most_of_the_disk(): void
+    {
+        $this->assertGreaterThan(0, config('backups.files_disk_kb'));
+        $this->assertLessThanOrEqual(512, config('backups.files_disk_kb'));
+
+        // PHP writes a request body of over 2 MB to a temporary file; Drive wants multiples of 256 KB
+        $chunk = config('backups.drive.chunk_bytes');
+        $this->assertLessThan(2 << 20, $chunk);
+        $this->assertSame(0, $chunk % (256 * 1024));
+    }
 }
