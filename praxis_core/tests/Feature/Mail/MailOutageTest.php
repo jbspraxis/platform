@@ -318,6 +318,20 @@ class MailOutageTest extends TestCase
         $this->assertNotNull($this->errors()->firstWhere('message', 'Invoice email failed')->alerted_at);
     }
 
+    public function test_many_emails_lost_to_an_outage_do_not_hide_a_new_error_behind_them(): void
+    {
+        $this->smtp->fails = $this->noAnswer();
+        ErrorMonitor::record(['source' => 'log', 'level' => 'error', 'message' => 'A new error in the invoices']);
+        $this->at('14:01');
+        foreach (['Invoice', 'Receipt', 'Welcome', 'Reminder', 'Letter', 'Quote', 'Report', 'Booking', 'Contract', 'Invite', 'Statement', 'Notice'] as $kind) {
+            ErrorMonitor::record(['source' => 'log', 'level' => 'error', 'message' => "{$kind} email failed", 'context' => ['message' => $this->noAnswer()->getMessage()]]);
+        }
+
+        // The error is the oldest of 13
+        $this->assertSame(1, MonitorAlerts::newErrors());
+        $this->assertSame(['A new error in the invoices'], $this->errors()->whereNotNull('alerted_at')->pluck('message')->all());
+    }
+
     public function test_the_daily_report_and_the_cron_alarm_reach_phones_when_they_cannot_be_emailed(): void
     {
         $this->smtp->fails = $this->noAnswer();

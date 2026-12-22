@@ -28,8 +28,9 @@ class MonitorAlerts
     public static function newErrors(): int
     {
         $groups = DB::table('monitor_error_groups')->whereNull('alerted_at')->where('status', 'new')
-            ->orderByDesc('last_seen_at')->limit(10)->get()
-            ->reject(fn ($g) => MailOutage::explains($g))->values();
+            ->orderByDesc('last_seen_at')->orderByDesc('id')->lazy(50)
+            // Before the 10 are taken, so many emails lost to one outage can't hide a real new error behind them
+            ->reject(fn ($g) => MailOutage::explains($g))->take(10)->values()->collect();
         if ($groups->isEmpty() || !self::allowed()) {
             return 0;
         }
