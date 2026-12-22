@@ -116,11 +116,6 @@ return [
     // started once a run has taken `minutes` minutes
     'retry' => ['days' => 7, 'tries' => 24, 'minutes' => 20],
 
-    // The weekly files backup reads and writes a lot of disk, and the cPanel account's sites share one disk and CPU
-    // allowance, whatever each program's priority. So it rests `pause_ms` after every `every_mb` it archives or
-    // encrypts (about 4 MB a second at most), and `between_sites` seconds between sites.
-    'gentle' => ['every_mb' => 4, 'pause_ms' => 1000, 'between_sites' => 60],
-
     // The owner's public key (PEM). The private half never leaves the owner's PC (deploy/backups/pc/New-BackupKey.ps1).
     'public_key' => env('BACKUP_PUBLIC_KEY_FILE', resource_path('backups/owner-public-key.pem')),
 ];

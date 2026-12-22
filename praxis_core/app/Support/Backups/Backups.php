@@ -126,7 +126,6 @@ class Backups
             $lines = [];
             $failed = [];
 
-            $first = true;
             foreach (Sites::all() as $site => $config) {
                 if (! empty($options['site']) && $options['site'] !== $site) {
                     continue;
@@ -136,11 +135,6 @@ class Backups
 
                     continue;
                 }
-                // Room for the sites' visitors between two archives (config backups.gentle)
-                if (! $first) {
-                    Sleep::for((int) config('backups.gentle.between_sites', 60))->seconds();
-                }
-                $first = false;
                 $row = $this->backupFiles($site, $config, Sites::filesFileName($site, $date), $date, $key, $driveError);
                 $lines[] = $this->describe($row);
                 if ($row['status'] !== 'ok') {
@@ -327,9 +321,7 @@ class Backups
             throw new BackupFailed('key', 'There is no backup key on the server yet, so nothing could be encrypted or uploaded. The owner makes one on the PC (docs/BACKUPS.md, section 3).');
         }
         $local = $this->dir($row['site']) . '/' . $row['file_name'];
-        // The files archives are large: written at a pace that leaves disk and CPU for the sites (config backups.gentle)
-        $enc = Envelope::encrypt($plain, $local, $key, $meta + ['name' => basename($plain), 'sha256' => $row['plain_sha256']],
-            $row['kind'] === 'files' ? Programs::rest(...) : null);
+        $enc = Envelope::encrypt($plain, $local, $key, $meta + ['name' => basename($plain)]);
         unlink($plain);
         @chmod($local, 0600);
         $row = $this->save($row, ['size_bytes' => $enc['bytes'], 'md5' => $enc['md5']]);

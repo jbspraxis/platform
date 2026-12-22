@@ -25,11 +25,10 @@ final class Envelope
     private const CHUNK = 1 << 20;   // a multiple of 16, so each chunk's counter follows the last one's
 
     /**
-     * @param  array  $meta  site, kind, name (of the plain file); size and sha256 are added (sha256 unless given)
-     * @param  ?callable(int): void  $rest  called with the bytes just written, so a large file can be paced
+     * @param  array  $meta  site, kind, name (of the plain file); size and sha256 are added
      * @return array{bytes: int, md5: string} of the encrypted file, for Drive's md5Checksum
      */
-    public static function encrypt(string $plainPath, string $outPath, string $publicKeyPem, array $meta, ?callable $rest = null): array
+    public static function encrypt(string $plainPath, string $outPath, string $publicKeyPem, array $meta): array
     {
         $key = openssl_pkey_get_public($publicKeyPem);
         $details = $key ? openssl_pkey_get_details($key) : false;
@@ -47,7 +46,7 @@ final class Envelope
         $header = json_encode($meta + [
             'v' => 1,
             'size' => filesize($plainPath),
-            'sha256' => $meta['sha256'] ?? hash_file('sha256', $plainPath),
+            'sha256' => hash_file('sha256', $plainPath),
             'key' => self::fingerprint($publicKeyPem),
             'created' => gmdate('Y-m-d\TH:i:s\Z'),
             'cipher' => 'AES-256-CTR',
@@ -80,9 +79,6 @@ final class Envelope
                 $write($cipher);
                 hash_update($mac, $cipher);
                 $counter = self::addBlocks($counter, intdiv(strlen($chunk), 16));
-                if ($rest !== null) {
-                    $rest(strlen($chunk));
-                }
             }
             $write(hash_final($mac, true));
         } finally {

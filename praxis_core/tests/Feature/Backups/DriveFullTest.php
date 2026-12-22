@@ -250,23 +250,4 @@ class DriveFullTest extends TestCase
             $this->assertStringStartsWith($words, __('integrations.google.errors.storage_full', [], $locale));
         }
     }
-
-    public function test_the_files_backup_rests_between_sites_and_while_it_reads(): void
-    {
-        config(['backups.gentle' => ['every_mb' => 1, 'pause_ms' => 1000, 'between_sites' => 60]]);
-        file_put_contents($this->home . '/uploads/large.bin', random_bytes(3 << 20));
-
-        $this->artisan('backups:files')->assertSuccessful();
-
-        // Three sites have folders here: two pauses of a minute; at least three rests to hash and three to encrypt 3 MB
-        Sleep::assertSlept(fn ($d) => (int) $d->totalSeconds === 60, 2);
-        $rests = 0;
-        Sleep::assertSlept(function ($d) use (&$rests) {
-            $rests += (int) ((int) $d->totalMilliseconds === 1000);
-
-            return false;
-        }, 0);
-        $this->assertGreaterThanOrEqual(6, $rests);
-        $this->assertSame(3, DB::table('server_backups')->where('kind', 'files')->where('status', 'ok')->count());
-    }
 }
